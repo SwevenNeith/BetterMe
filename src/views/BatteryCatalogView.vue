@@ -32,6 +32,7 @@ import { addDaysISO } from '../utils/habit/habitCalendar.js'
 import { minutesBetweenHhMm, validatePlannedSlot } from '../utils/battery/batteryTime.js'
 import { useTimetableCacheStore } from '../stores/timetableCache.js'
 import EmojiPickerField from '../components/common/EmojiPickerField.vue'
+import BatteryWeekPlanner from '../components/battery/BatteryWeekPlanner.vue'
 
 defineOptions({ name: 'BatteryCatalogView' })
 
@@ -70,6 +71,7 @@ const newCategoryText = ref('')
 const newPriority = ref(BATTERY_DEFAULT_PRIORITY)
 const catalogPage = ref(1)
 const PAGE_SIZE = 10
+const weekPlannerOpen = ref(false)
 
 /** Dialogue horaires (plan ou réel) */
 const planActivity = ref(null)
@@ -653,6 +655,11 @@ async function confirmPlanWithTimes() {
   }
 }
 
+function onWeekPlanned(message) {
+  statusMessage.value = message
+  useTimetableCacheStore().$patch({ isValid: false })
+}
+
 function goBack() {
   router.push({ name: 'battery' })
 }
@@ -803,6 +810,18 @@ onMounted(async () => {
           avec créneau → EDT ; Hobbies sans créneau → Mes Hobbies ; sinon Batterie seule.
         </p>
       </section>
+
+      <button type="button" class="week-plan-launch" @click="weekPlannerOpen = true">
+        Planifier ma semaine
+      </button>
+      <BatteryWeekPlanner
+        :open="weekPlannerOpen"
+        :user-id="userId || ''"
+        :activities="activities"
+        :categories="categories"
+        @close="weekPlannerOpen = false"
+        @planned="onWeekPlanned"
+      />
 
       <section class="panel list-panel">
         <div class="list-panel__head">
@@ -1403,6 +1422,27 @@ onMounted(async () => {
   color: #fff;
   padding: 0 0.75rem;
   min-height: 2.5rem;
+}
+
+.week-plan-launch {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  margin: 0 0 1.15rem;
+  min-height: 2.7rem;
+  border-radius: 14px;
+  border: 1.5px dashed rgba(114, 160, 152, 0.7);
+  background: rgba(114, 160, 152, 0.08);
+  color: #3d5c56;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.week-plan-launch:hover,
+.week-plan-launch:focus-visible {
+  background: rgba(114, 160, 152, 0.16);
 }
 
 .hint {

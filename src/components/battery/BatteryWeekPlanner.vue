@@ -1,0 +1,920 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { supabase } from '../../lib/supabase.js'
+import { BATTERY_ENTRY_KINDS } from '../../constants/battery/battery.js'
+import { addBatteryEntry, listBatteryHistory } from '../../services/battery/batteryDays.js'
+import { useTimetableCacheStore } from '../../stores/timetableCache.js'
+import { addDaysISO } from '../../utils/habit/habitCalendar.js'
+import { normalizeHhMm, validatePlannedSlot } from '../../utils/battery/batteryTime.js'
+import {
+  defaultPlanWeekMonday,
+  slotEndFromStart,
+  weekDayIsos,
+} from '../../utils/battery/weekPlan.js'
+
+defineOptions({ name: 'BatteryWeekPlanner' })
+
+const props = defineProps({
+  open: { type: Boolean, default: false },
+  userId: { type: String, default: '' },
+  activities: { type: Array, default: () => [] },
+  categories: { type: Array, default: () => [] },
+})
+
+const emit = defineEmits(['close', 'planned'])
+
+const HOUR_START = 7
+const HOUR_END = 22
+const HOUR_PX = 34
+const hours = Array.from({ length: HOUR_END - HOUR_START + 1 }, (_, index) => HOUR_START + index)
+
+const SUGGEST_LIMIT = 12
+const SEARCH_LIMIT = 16
+
+const search = ref('')
+const customCategoryName = ref('')
+const weekMonday = ref(defaultPlanWeekMonday())
+const blocks = ref([])
+/** @type {import('vue').Ref<Record<string, number>>} */
+const usageCount = ref({})
+const loadingWeek = ref(false)
+const saving = ref(false)
+const errorMessage = ref('')
+/** @type {import('vue').Ref<null | {
+ *   label: string,
+ *   activity: object | null,
+ *   dayIso: string,
+ *   start: string,
+ *   end: string,
+ *   categoryName: string,
+ * }>} */
+const draft = ref(null)
+
+const weekDays = computed(() =>
+  weekDayIsos(weekMonday.value).map((iso) => {
+    const [y, m, d] = iso.split('-').map(Number)
+    const date = new Date(y, m - 1, d)
+    return {
+      iso,
+      label: date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }),
+    }
+  }),
+)
+
+const weekTitle = computed(() => {
+  const first = weekDays.value[0]?.iso
+  const last = weekDays.value[6]?.iso
+  if (!first || !last) return ''
+  const fmt = (iso) => {
+    const [y, m, d] = iso.split('-').map(Number)
+    return new Date(y, m - 1, d).toLocaleDateString('fr-FR', {
+      day: 'numeric',
+      month: 'long',
+    })
+  }
+  return `${fmt(first)} – ${fmt(last)}`
+})
+
+const searchQuery = computed(() => search.value.trim())
+
+const matchingActivities = computed(() => {
+  const q = searchQuery.value.toLowerCase()
+  const counts = usageCount.value
+  const list = props.activities.filter((activity) => {
+    if (!q) return true
+    return String(activity.name || '').toLowerCase().includes(q)
+  })
+  list.sort((a, b) => {
+    const diff = (counts[b.id] || 0) - (counts[a.id] || 0)
+    if (diff) return diff
+    return String(a.name || '').localeCompare(String(b.name || ''), 'fr')
+  })
+  return list.slice(0, q ? SEARCH_LIMIT : SUGGEST_LIMIT)
+})
+
+const showCustomChip = computed(() => {
+  const q = searchQuery.value.toLowerCase()
+  if (!q) return false
+  return !props.activities.some((activity) => String(activity.name || '').trim().toLowerCase() === q)
+})
+
+const gridHeight = computed(() => hours.length * HOUR_PX)
+
+function categoryOf(categoryId) {
+  if (!categoryId) return null
+  return props.categories.find((cat) => cat.id === categoryId) || null
+}
+
+function categoryByName(name) {
+  const key = String(name || '').trim().toLowerCase()
+  if (!key) return null
+  return props.categories.find((cat) => String(cat.name || '').trim().toLowerCase() === key) || null
+}
+
+function categoryNameOf(activity) {
+  return categoryOf(activity?.category_id)?.name || ''
+}
+
+function paintVars(color) {
+  const raw = String(color || '').trim()
+  const match = raw.match(/hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%/i)
+  if (match) {
+    const h = match[1]
+    const s = Math.min(78, Number(match[2]))
+    const l = Number(match[3])
+    return {
+      '--cat-h': h,
+      '--cat-s': `${s}%`,
+      '--cat-bg': `hsla(${h}, ${s}%, ${l}%, 0.34)`,
+      '--cat': `hsl(${h}, ${s}%, ${Math.max(46, Math.min(58, l))}%)`,
+      '--cat-ink': `hsl(${h}, ${Math.min(62, s)}%, 24%)`,
+      '--cat-ink-dark': `hsl(${h}, 42%, 90%)`,
+    }
+  }
+  if (raw) {
+    return {
+      '--cat-bg': `${raw}55`,
+      '--cat': raw,
+      '--cat-ink': '#2c3e50',
+      '--cat-ink-dark': '#f4eef8',
+    }
+  }
+  return {}
+}
+
+function chipStyle(activity) {
+  return paintVars(categoryOf(activity?.category_id)?.color)
+}
+
+function colorForBlock(block) {
+  if (!block) return ''
+  if (block.color) return block.color
+  return (
+    categoryOf(block.activity?.category_id)?.color ||
+    categoryByName(block.categoryName)?.color ||
+    ''
+  )
+}
+
+function defaultCategoryName() {
+  return props.categories[0]?.name || ''
+}
+
+const customCategoryColor = computed(
+  () => categoryByName(customCategoryName.value)?.color || '',
+)
+
+function swatchStyle(name) {
+  const color = categoryByName(name)?.color || ''
+  return color ? { background: color } : {}
+}
+
+function resetPlanner() {
+  search.value = ''
+  customCategoryName.value = defaultCategoryName()
+  draft.value = null
+  errorMessage.value = ''
+  weekMonday.value = defaultPlanWeekMonday()
+}
+
+function shiftWeek(delta) {
+  weekMonday.value = addDaysISO(weekMonday.value, delta * 7)
+  draft.value = null
+}
+
+/** Repli si le navigateur ne relit pas le type personnalisé au drop. */
+let draggingPayload = null
+
+function onDragStart(event, payload) {
+  draggingPayload = payload
+  event.dataTransfer.effectAllowed = 'copy'
+  event.dataTransfer.setData('application/x-betterme-week-plan', JSON.stringify(payload))
+  event.dataTransfer.setData('text/plain', payload.label)
+}
+
+function readDropPayload(event) {
+  const raw = event.dataTransfer?.getData('application/x-betterme-week-plan')
+  if (!raw) return draggingPayload
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return draggingPayload
+  }
+}
+
+function placeDraft(dayIso, hour, payload) {
+  if (!payload?.label) return
+  const start = `${String(hour).padStart(2, '0')}:00`
+  const activity = payload.activityId
+    ? props.activities.find((item) => item.id === payload.activityId) || null
+    : null
+  const duration = activity?.default_all_day ? 60 : activity?.default_duration_minutes
+  const chosenCategory = String(payload.categoryName || customCategoryName.value || '').trim()
+  draft.value = {
+    label: payload.label,
+    activity,
+    dayIso,
+    start,
+    end: slotEndFromStart(start, duration) || '10:00',
+    categoryName: categoryNameOf(activity) || chosenCategory || defaultCategoryName(),
+  }
+  errorMessage.value = ''
+}
+
+function onDrop(dayIso, hour, event) {
+  const payload = readDropPayload(event)
+  draggingPayload = null
+  if (!payload) return
+  placeDraft(dayIso, hour, payload)
+}
+
+async function loadUsage() {
+  if (!props.userId) return
+  const { data, error } = await supabase
+    .from('battery_day_entries')
+    .select('activity_id')
+    .eq('user_id', props.userId)
+    .in('kind', [BATTERY_ENTRY_KINDS.PLANNED, BATTERY_ENTRY_KINDS.ACTUAL])
+    .not('activity_id', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(800)
+  if (error) {
+    console.error(error)
+    return
+  }
+  /** @type {Record<string, number>} */
+  const counts = {}
+  for (const row of data || []) {
+    const id = row.activity_id
+    if (!id) continue
+    counts[id] = (counts[id] || 0) + 1
+  }
+  usageCount.value = counts
+}
+
+async function loadWeek() {
+  if (!props.open || !props.userId) return
+  loadingWeek.value = true
+  try {
+    const sunday = addDaysISO(weekMonday.value, 6)
+    const history = await listBatteryHistory(supabase, props.userId, {
+      from: weekMonday.value,
+      to: sunday,
+    })
+    const next = []
+    for (const day of history) {
+      for (const entry of day.entries || []) {
+        if (entry.kind !== BATTERY_ENTRY_KINDS.PLANNED) continue
+        const start = normalizeHhMm(entry.planned_start)
+        const end = normalizeHhMm(entry.planned_end)
+        if (!start || !end) continue
+        const activity = props.activities.find((item) => item.id === entry.activity_id)
+        next.push({
+          id: entry.id,
+          dayIso: String(day.day_date).slice(0, 10),
+          label: entry.label,
+          start,
+          end,
+          color: categoryOf(activity?.category_id)?.color || categoryOf(entry.edt_category_id)?.color || '',
+        })
+      }
+    }
+    blocks.value = next
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de charger la semaine.'
+  } finally {
+    loadingWeek.value = false
+  }
+}
+
+function minutesOf(hhmm) {
+  const value = normalizeHhMm(hhmm)
+  if (!value) return null
+  const [h, m] = value.split(':').map(Number)
+  return h * 60 + m
+}
+
+function blockStyle(block) {
+  const startMin = minutesOf(block.start)
+  const endMin = minutesOf(block.end)
+  const paint = paintVars(colorForBlock(block))
+  if (startMin == null || endMin == null) return paint
+  const span = endMin > startMin ? endMin - startMin : 60
+  const top = ((startMin - HOUR_START * 60) / 60) * HOUR_PX
+  const height = Math.max(22, (span / 60) * HOUR_PX - 2)
+  return {
+    ...paint,
+    top: `${Math.max(0, top)}px`,
+    height: `${height}px`,
+  }
+}
+
+async function confirmDraft() {
+  const current = draft.value
+  if (!current || !props.userId || saving.value) return
+  const slotError = validatePlannedSlot(current.start, current.end)
+  if (slotError) {
+    errorMessage.value = slotError
+    return
+  }
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    /** @type {Record<string, unknown>} */
+    const payload = {
+      label: current.label,
+      cost: current.activity?.default_cost ?? 1,
+      kind: BATTERY_ENTRY_KINDS.PLANNED,
+      activity_id: current.activity?.id || null,
+      priority: current.activity?.priority,
+      planned_start: current.start,
+      planned_end: current.end,
+    }
+    if (!current.activity?.category_id) {
+      const categoryName = String(current.categoryName || '').trim()
+      if (!categoryName) {
+        errorMessage.value = 'Choisis une catégorie pour cette activité.'
+        saving.value = false
+        return
+      }
+      payload.category_name = categoryName
+    }
+    await addBatteryEntry(supabase, props.userId, current.dayIso, payload)
+    useTimetableCacheStore().$patch({ isValid: false })
+    const [y, m, d] = current.dayIso.split('-').map(Number)
+    const dayLabel = new Date(y, m - 1, d).toLocaleDateString('fr-FR', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    })
+    emit(
+      'planned',
+      `« ${current.label} » planifié le ${dayLabel} (${current.start} – ${current.end}).`,
+    )
+    draft.value = null
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de planifier cette activité.'
+  } finally {
+    saving.value = false
+  }
+}
+
+function onKeydown(event) {
+  if (!props.open || event.key !== 'Escape' || saving.value) return
+  if (draft.value) {
+    draft.value = null
+    return
+  }
+  emit('close')
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) return
+    resetPlanner()
+    void loadUsage()
+    void loadWeek()
+  },
+)
+
+watch(weekMonday, () => {
+  if (props.open) void loadWeek()
+})
+
+watch(
+  () => props.categories.map((cat) => `${cat.id}:${cat.name}`).join('|'),
+  () => {
+    if (!customCategoryName.value) customCategoryName.value = defaultCategoryName()
+  },
+)
+</script>
+
+<template>
+  <Teleport to="body">
+  <div v-if="open" class="week-plan" role="dialog" aria-modal="true" aria-labelledby="week-plan-title" @keydown="onKeydown">
+    <button type="button" class="week-plan__backdrop" aria-label="Fermer" @click="emit('close')" />
+    <div class="week-plan__panel">
+      <header class="week-plan__header">
+        <div>
+          <h2 id="week-plan-title" class="week-plan__title">Planifier ma semaine</h2>
+          <p class="week-plan__sub">
+            Glisse une activité sur un jour et une heure, puis ajuste le créneau.
+          </p>
+        </div>
+        <button type="button" class="week-plan__close" aria-label="Fermer" @click="emit('close')">×</button>
+      </header>
+
+      <div class="week-plan__nav">
+        <button type="button" class="week-plan__nav-btn" @click="shiftWeek(-1)">←</button>
+        <p class="week-plan__range">{{ weekTitle }}</p>
+        <button type="button" class="week-plan__nav-btn" @click="shiftWeek(1)">→</button>
+      </div>
+
+      <label class="week-plan__search">
+        <span class="visually-hidden">Rechercher une activité</span>
+        <input
+          v-model="search"
+          type="search"
+          placeholder="Rechercher une activité…"
+          aria-label="Rechercher une activité"
+        />
+      </label>
+
+      <p v-if="!searchQuery" class="week-plan__hint">Les activités que tu planifies et fais le plus</p>
+      <div class="week-plan__chips">
+        <button
+          v-for="activity in matchingActivities"
+          :key="activity.id"
+          type="button"
+          class="week-plan__chip"
+          :style="chipStyle(activity)"
+          draggable="true"
+          :title="activity.name"
+          @dragstart="onDragStart($event, { label: activity.name, activityId: activity.id })"
+        >
+          {{ activity.name }}
+        </button>
+        <p v-if="!matchingActivities.length && !showCustomChip" class="week-plan__empty">
+          Aucune activité dans le catalogue.
+        </p>
+      </div>
+      <div v-if="showCustomChip" class="week-plan__custom">
+        <button
+          type="button"
+          class="week-plan__chip week-plan__chip--custom"
+          :style="paintVars(customCategoryColor)"
+          draggable="true"
+          @dragstart="onDragStart($event, { label: searchQuery, activityId: null, categoryName: customCategoryName })"
+        >
+          Glisser « {{ searchQuery }} »
+        </button>
+        <label class="week-plan__custom-cat">
+          <span class="week-plan__cat-label">
+            <span class="week-plan__swatch" :style="swatchStyle(customCategoryName)" />
+            Catégorie
+          </span>
+          <input
+            v-model="customCategoryName"
+            type="text"
+            list="week-plan-categories"
+            placeholder="Catégorie"
+            aria-label="Catégorie de l’activité hors catalogue"
+          />
+        </label>
+      </div>
+
+      <p v-if="errorMessage" class="week-plan__error" role="alert">{{ errorMessage }}</p>
+
+      <div v-if="draft" class="week-plan__draft">
+        <p class="week-plan__draft-title">{{ draft.label }}</p>
+        <label>
+          Début
+          <input v-model="draft.start" type="time" :disabled="saving" />
+        </label>
+        <label>
+          Fin
+          <input v-model="draft.end" type="time" :disabled="saving" />
+        </label>
+        <label v-if="!draft.activity?.category_id" class="week-plan__custom-cat">
+          <span class="week-plan__cat-label">
+            <span class="week-plan__swatch" :style="swatchStyle(draft.categoryName)" />
+            Catégorie
+          </span>
+          <input
+            v-model="draft.categoryName"
+            type="text"
+            list="week-plan-categories"
+            placeholder="Catégorie"
+            aria-label="Catégorie"
+            :disabled="saving"
+          />
+        </label>
+        <datalist id="week-plan-categories">
+          <option v-for="cat in categories" :key="cat.id" :value="cat.name" />
+        </datalist>
+        <div class="week-plan__draft-actions">
+          <button type="button" :disabled="saving" @click="draft = null">Annuler</button>
+          <button type="button" class="week-plan__save" :disabled="saving" @click="confirmDraft">
+            {{ saving ? 'Enregistrement…' : 'Planifier' }}
+          </button>
+        </div>
+      </div>
+
+      <div class="week-plan__grid-scroll">
+        <div class="week-plan__grid">
+          <div class="week-plan__corner" />
+          <div v-for="day in weekDays" :key="day.iso" class="week-plan__day-head">
+            {{ day.label }}
+          </div>
+          <div class="week-plan__hours">
+            <div v-for="hour in hours" :key="hour" class="week-plan__hour" :style="{ height: `${HOUR_PX}px` }">
+              {{ String(hour).padStart(2, '0') }}:00
+            </div>
+          </div>
+          <div
+            v-for="day in weekDays"
+            :key="`col-${day.iso}`"
+            class="week-plan__col"
+            :style="{ height: `${gridHeight}px` }"
+          >
+            <div
+              v-for="hour in hours"
+              :key="`${day.iso}-${hour}`"
+              class="week-plan__slot"
+              :style="{ height: `${HOUR_PX}px` }"
+              @dragover.prevent
+              @drop.prevent="onDrop(day.iso, hour, $event)"
+            />
+            <div
+              v-for="block in blocks.filter((item) => item.dayIso === day.iso)"
+              :key="block.id"
+              class="week-plan__block"
+              :style="blockStyle(block)"
+            >
+              <strong>{{ block.label }}</strong>
+              <span>{{ block.start }}–{{ block.end }}</span>
+            </div>
+            <div
+              v-if="draft?.dayIso === day.iso"
+              class="week-plan__block week-plan__block--draft"
+              :style="blockStyle(draft)"
+            >
+              <strong>{{ draft.label }}</strong>
+              <span>{{ draft.start }}–{{ draft.end }}</span>
+            </div>
+          </div>
+        </div>
+        <p v-if="loadingWeek" class="week-plan__loading">Chargement de la semaine…</p>
+      </div>
+    </div>
+  </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.week-plan {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0.85rem;
+  box-sizing: border-box;
+}
+
+.week-plan__backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgba(44, 36, 58, 0.45);
+}
+
+.week-plan__panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(76rem, 100%);
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0.9rem 1rem 1rem;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(44, 36, 58, 0.22);
+  box-sizing: border-box;
+}
+
+.week-plan__header,
+.week-plan__nav,
+.week-plan__draft {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.week-plan__header > div {
+  min-width: 0;
+}
+
+.week-plan__close {
+  flex: none;
+}
+
+.week-plan__title {
+  margin: 0;
+  font-size: 1.25rem;
+  color: #2c3e50;
+}
+
+.week-plan__sub,
+.week-plan__empty,
+.week-plan__loading {
+  margin: 0.2rem 0 0;
+  color: #6c757d;
+  font-size: 0.88rem;
+}
+
+.week-plan__close {
+  border: 0;
+  background: transparent;
+  font-size: 1.6rem;
+  line-height: 1;
+  cursor: pointer;
+  color: #6c757d;
+}
+
+.week-plan__nav {
+  margin: 0.85rem 0;
+}
+
+.week-plan__range {
+  margin: 0;
+  font-weight: 750;
+  color: #ad81be;
+}
+
+.week-plan__nav-btn,
+.week-plan__draft button {
+  border: 1px solid rgba(173, 129, 190, 0.35);
+  background: #fff;
+  border-radius: 10px;
+  min-height: 2.1rem;
+  padding: 0 0.7rem;
+  cursor: pointer;
+  font-weight: 700;
+  color: #2c3e50;
+}
+
+.week-plan__draft .week-plan__save {
+  background: #ad81be;
+  color: #fff;
+  border-color: transparent;
+}
+
+.week-plan__search input,
+.week-plan__draft input,
+.week-plan__custom input {
+  width: 100%;
+  border: 1px solid rgba(173, 129, 190, 0.35);
+  border-radius: 10px;
+  min-height: 2.3rem;
+  padding: 0 0.7rem;
+  font: inherit;
+}
+
+.week-plan__hint {
+  margin: 0.65rem 0 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #6d4d86;
+}
+
+.week-plan__chips {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  max-height: 5.6rem;
+  overflow: auto;
+  margin: 0.4rem 0 0.7rem;
+}
+
+.week-plan__chip {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--cat, rgba(114, 160, 152, 0.45));
+  border-left-width: 4px;
+  background: var(--cat-bg, rgba(114, 160, 152, 0.12));
+  color: var(--cat-ink, #3d5c56);
+  border-radius: 999px;
+  padding: 0.38rem 0.75rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: grab;
+}
+
+.week-plan__chip--custom {
+  border-style: dashed;
+}
+
+.week-plan__custom {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.65rem;
+  margin: 0 0 0.75rem;
+}
+
+.week-plan__custom-cat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 11rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #5c6670;
+}
+
+.week-plan__cat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.week-plan__swatch {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 999px;
+  background: #d5b5ea;
+  box-shadow: inset 0 0 0 1px rgba(44, 36, 58, 0.12);
+}
+
+.week-plan__error {
+  margin: 0 0 0.6rem;
+  color: #a93226;
+  font-size: 0.88rem;
+}
+
+.week-plan__draft {
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  padding: 0.65rem;
+  border-radius: 12px;
+  background: rgba(213, 181, 234, 0.16);
+}
+
+.week-plan__draft-title {
+  margin: 0;
+  font-weight: 800;
+}
+
+.week-plan__draft label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #5c6670;
+  min-width: 8rem;
+}
+
+.week-plan__draft-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.week-plan__grid-scroll {
+  flex: 1 1 auto;
+  min-height: 12rem;
+  overflow: auto;
+  border: 1px solid rgba(213, 181, 234, 0.45);
+  border-radius: 14px;
+}
+
+.week-plan__grid {
+  display: grid;
+  grid-template-columns: 2.7rem repeat(7, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
+}
+
+.week-plan__corner,
+.week-plan__day-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fbf8fd;
+  border-bottom: 1px solid rgba(213, 181, 234, 0.45);
+  padding: 0.45rem 0.15rem;
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #6d4d86;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.week-plan__hour {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding-right: 0.3rem;
+  color: #8a9098;
+  font-size: 0.68rem;
+  box-sizing: border-box;
+}
+
+.week-plan__col {
+  position: relative;
+  border-left: 1px solid rgba(213, 181, 234, 0.28);
+}
+
+.week-plan__slot {
+  box-sizing: border-box;
+  border-top: 1px solid rgba(213, 181, 234, 0.22);
+}
+
+.week-plan__slot:hover {
+  background: rgba(114, 160, 152, 0.08);
+}
+
+.week-plan__block {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  z-index: 1;
+  overflow: hidden;
+  padding: 0.15rem 0.3rem;
+  border-radius: 8px;
+  border: 1px solid var(--cat, #ad81be);
+  border-left-width: 4px;
+  background: var(--cat-bg, rgba(173, 129, 190, 0.28));
+  color: var(--cat-ink, #4a2f5c);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.week-plan__block strong,
+.week-plan__block span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.week-plan__block--draft {
+  outline: 2px dashed var(--cat, #6d4d86);
+  outline-offset: -2px;
+}
+
+.week-plan__loading {
+  padding: 0.4rem 0.7rem 0.6rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .week-plan__panel {
+    background: #241c2e;
+    color: #f4eef8;
+  }
+
+  .week-plan__title {
+    color: #f4eef8;
+  }
+
+  .week-plan__corner,
+  .week-plan__day-head {
+    background: #2c2438;
+  }
+
+  .week-plan__nav-btn,
+  .week-plan__draft button {
+    background: #2c2438;
+    color: #f4eef8;
+  }
+
+  .week-plan__draft .week-plan__save {
+    background: #ad81be;
+    color: #fff;
+  }
+
+  .week-plan__search input,
+  .week-plan__draft input,
+  .week-plan__custom input {
+    background: #1c1724;
+    color: #f4eef8;
+  }
+
+  .week-plan__chip,
+  .week-plan__block {
+    color: var(--cat-ink-dark, #f4eef8);
+  }
+
+  .week-plan__hint {
+    color: #d5b5ea;
+  }
+}
+</style>

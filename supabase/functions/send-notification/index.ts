@@ -276,6 +276,142 @@ async function userHasBatteryPlannedForDay(userId: string, dayIso: string): Prom
   return Boolean(data?.length)
 }
 
+const BATTERY_WEEK_PLAN_KIND = 'battery_week_plan_reminder'
+const BATTERY_WEEK_PLAN_TITLE = 'Planning'
+const BATTERY_WEEK_PLAN_BODY = 'Votre semaine n’a pas encore été planifiée.'
+
+function weekdayOfIso(dateISO: string): number {
+  const [year, month, day] = dateISO.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+}
+
+function upcomingWeekPlanMondayISO(dateISO: string, timeHHmm: string): string {
+  const dow = weekdayOfIso(dateISO)
+  const [hour, minute] = normalizeTimeHHmm(timeHHmm).split(':').map(Number)
+  if (dow === 1 && hour * 60 + minute < 8 * 60 + 30) return dateISO
+  const delta = dow === 0 ? 1 : (8 - dow) % 7 || 7
+  return addDaysISO(dateISO, delta)
+}
+
+async function userWeekHasPlanned(userId: string, mondayIso: string): Promise<boolean> {
+  const sundayIso = addDaysISO(mondayIso, 6)
+  const { data: days, error } = await supabase
+    .from('battery_days')
+    .select('id')
+    .eq('user_id', userId)
+    .gte('day_date', mondayIso)
+    .lte('day_date', sundayIso)
+
+  if (error || !days?.length) return false
+  const ids = days.map((row) => row.id).filter(Boolean)
+  if (!ids.length) return false
+
+  const { data: entries, error: entryError } = await supabase
+    .from('battery_day_entries')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('kind', 'planned')
+    .in('day_id', ids)
+    .limit(1)
+
+  if (entryError) return false
+  return Boolean(entries?.length)
+}
+
+/** Filet cron : lundi 8h30 si la semaine qui commence ce jour-là n’a aucun prévu. */
+async function ensureBatteryWeekPlanReminders() {
+  let settingsRows = null
+  let settingsError = null
+
+  ;({ data: settingsRows, error: settingsError } = await supabase
+    .from('settings')
+    .select(
+      'user_id, todo_promesse_reminder_enabled, notification_timezone, notification_utc_offset_minutes',
+    )
+    .eq('todo_promesse_reminder_enabled', true))
+
+  if (
+    settingsError &&
+    (String(settingsError.message || '').includes('notification_timezone') ||
+      String(settingsError.message || '').includes('notification_utc_offset_minutes'))
+  ) {
+    ;({ data: settingsRows, error: settingsError } = await supabase
+      .from('settings')
+      .select('user_id, todo_promesse_reminder_enabled')
+      .eq('todo_promesse_reminder_enabled', true))
+  }
+
+  if (settingsError) {
+    console.error('Erreur réglages rappel semaine Batterie :', settingsError)
+    return
+  }
+
+  const rows = (settingsRows ?? []).filter((row) => Boolean(row?.user_id))
+  if (!rows.length) return
+
+  const nowMs = Date.now()
+  for (const row of rows) {
+    const userId = String(row.user_id)
+    const userNow = getNowInTimeZone(
+      row.notification_timezone,
+      row.notification_utc_offset_minutes,
+    )
+    const mondayIso = upcomingWeekPlanMondayISO(userNow.dateISO, userNow.timeHHmm)
+    const scheduledAtISO = zonedDateTimeToUtcISO(
+      mondayIso,
+      '08:30',
+      userNow.timeZone,
+      userNow.utcOffsetMinutes,
+    )
+    const scheduledMs = new Date(scheduledAtISO).getTime()
+    const dayStartISO = zonedDateTimeToUtcISO(
+      mondayIso,
+      '00:00',
+      userNow.timeZone,
+      userNow.utcOffsetMinutes,
+    )
+    const dayEndISO = zonedDateTimeToUtcISO(
+      mondayIso,
+      '23:59',
+      userNow.timeZone,
+      userNow.utcOffsetMinutes,
+    )
+
+    if (await userWeekHasPlanned(userId, mondayIso)) {
+      await supabase
+        .from('scheduled_notifications')
+        .delete()
+        .eq('user_id', userId)
+        .eq('kind', BATTERY_WEEK_PLAN_KIND)
+        .eq('sent', false)
+      continue
+    }
+
+    const { data: existing } = await supabase
+      .from('scheduled_notifications')
+      .select('id, sent, scheduled_at')
+      .eq('user_id', userId)
+      .eq('kind', BATTERY_WEEK_PLAN_KIND)
+      .gte('scheduled_at', dayStartISO)
+      .lte('scheduled_at', dayEndISO)
+      .limit(5)
+
+    if ((existing ?? []).some((item) => item.sent)) continue
+    if ((existing ?? []).some((item) => !item.sent)) continue
+    if (!Number.isFinite(scheduledMs) || scheduledMs <= nowMs) continue
+
+    await supabase.from('scheduled_notifications').insert({
+      user_id: userId,
+      event_id: null,
+      kind: BATTERY_WEEK_PLAN_KIND,
+      title: BATTERY_WEEK_PLAN_TITLE,
+      body: BATTERY_WEEK_PLAN_BODY,
+      scheduled_at: scheduledAtISO,
+      sent: false,
+    })
+  }
+}
+
 /** Filet cron : rappel Planning Batterie si demain n’a aucune activité prévue. */
 async function ensureTodoPromesseReminders() {
   let settingsRows = null
@@ -1252,6 +1388,7 @@ Deno.serve(async (req) => {
       const PLANNING_ENSURE_EVERY_UTC_MINUTES = 15
       if (new Date().getUTCMinutes() % PLANNING_ENSURE_EVERY_UTC_MINUTES === 0) {
         await ensureTodoPromesseReminders()
+        await ensureBatteryWeekPlanReminders()
       }
 
       // Les rappels quotidiens partent UNIQUEMENT via scheduled_notifications

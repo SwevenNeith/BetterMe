@@ -118,7 +118,11 @@ export function mapNotificationKindToDeviceCategory(kind) {
     return DEVICE_NOTIFICATION_CATEGORY_IDS.TIMER
   }
   if (raw === 'todo_item_reminder') return DEVICE_NOTIFICATION_CATEGORY_IDS.TODO_ITEM
-  if (raw === 'todo_promesse_reminder' || raw === 'battery_planning_reminder') {
+  if (
+    raw === 'todo_promesse_reminder' ||
+    raw === 'battery_planning_reminder' ||
+    raw === 'battery_week_plan_reminder'
+  ) {
     return DEVICE_NOTIFICATION_CATEGORY_IDS.TODO_PROMESSE
   }
   if (raw === 'reconfort') return DEVICE_NOTIFICATION_CATEGORY_IDS.RECONFORT

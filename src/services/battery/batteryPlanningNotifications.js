@@ -17,6 +17,7 @@ import {
   insertPendingNotifications,
 } from '../common/scheduledReminders.js'
 import { addDaysISO } from '../../utils/habit/habitCalendar.js'
+import { upcomingWeekPlanMonday, weekDayIsos } from '../../utils/battery/weekPlan.js'
 
 const SETTINGS_TABLE = 'settings'
 const DAYS_TABLE = 'battery_days'
@@ -26,6 +27,10 @@ const BATTERY_PLANNING_TITLE = 'Planning'
 
 const BATTERY_PLANNING_BODY =
   'Vous n’avez encore rien planifié pour demain. Faites-le maintenant pour découvrir ce que votre énergie vous permet de faire ✨'
+
+const BATTERY_WEEK_PLAN_TIME = '08:30'
+const BATTERY_WEEK_PLAN_TITLE = 'Planning'
+const BATTERY_WEEK_PLAN_BODY = 'Votre semaine n’a pas encore été planifiée.'
 
 const BATTERY_DEFAULT_LABEL =
   APP_MAIN_PAGES.find((p) => p.id === APP_PAGE_IDS.BATTERY)?.defaultLabel ?? 'Batterie'
@@ -191,15 +196,103 @@ export async function getBatteryPageLabelForUser(supabaseClient, userId) {
   }
 }
 
+async function weekHasPlannedEntries(userId, mondayIso) {
+  const days = weekDayIsos(mondayIso)
+  const { data: dayRows, error: dayError } = await supabase
+    .from(DAYS_TABLE)
+    .select('id')
+    .eq('user_id', userId)
+    .gte('day_date', days[0])
+    .lte('day_date', days[6])
+
+  if (dayError) {
+    if (String(dayError.message || '').includes('battery_days')) return false
+    throw dayError
+  }
+  const ids = (dayRows ?? []).map((row) => row.id).filter(Boolean)
+  if (!ids.length) return false
+
+  const { data, error } = await supabase
+    .from(ENTRIES_TABLE)
+    .select('id')
+    .eq('user_id', userId)
+    .eq('kind', BATTERY_ENTRY_KINDS.PLANNED)
+    .in('day_id', ids)
+    .limit(1)
+
+  if (error) {
+    if (String(error.message || '').includes('battery_day_entries')) return false
+    throw error
+  }
+  return Boolean(data?.length)
+}
+
+async function weekReminderAlreadySent(userId, mondayIso) {
+  const { dayStart, dayEnd } = getLocalDayBoundsIso(mondayIso)
+  const { data, error } = await supabase
+    .from('scheduled_notifications')
+    .select('id')
+    .eq('user_id', userId)
+    .eq('kind', SCHEDULED_KIND.BATTERY_WEEK_PLAN_REMINDER)
+    .eq('sent', true)
+    .gte('scheduled_at', dayStart)
+    .lte('scheduled_at', dayEnd)
+    .limit(1)
+
+  if (error) {
+    if (String(error.message || '').includes('kind')) return false
+    throw error
+  }
+  return Boolean(data?.length)
+}
+
+/**
+ * Lundi 8h30 : rappel si la semaine qui commence ce lundi n’a aucun prévu.
+ * @param {string} userId
+ * @param {{ todo_promesse_reminder_enabled?: boolean }} [settings]
+ */
+export async function rescheduleBatteryWeekPlanReminder(userId, settings) {
+  if (!userId) return
+
+  await deletePendingByKinds(supabase, userId, [SCHEDULED_KIND.BATTERY_WEEK_PLAN_REMINDER])
+
+  const resolved = settings ?? (await loadBatteryPlanningReminderSettings(userId))
+  if (!resolved.todo_promesse_reminder_enabled) return
+
+  const mondayIso = upcomingWeekPlanMonday(new Date())
+  if (await weekHasPlannedEntries(userId, mondayIso)) return
+  if (await weekReminderAlreadySent(userId, mondayIso)) return
+
+  const scheduledAt = dateTimeLocalToDate(mondayIso, BATTERY_WEEK_PLAN_TIME)
+  if (scheduledAt.getTime() <= Date.now()) return
+
+  await insertPendingNotifications(supabase, userId, [
+    {
+      user_id: userId,
+      event_id: null,
+      kind: SCHEDULED_KIND.BATTERY_WEEK_PLAN_REMINDER,
+      title: BATTERY_WEEK_PLAN_TITLE,
+      body: BATTERY_WEEK_PLAN_BODY,
+      scheduled_at: scheduledAt.toISOString(),
+    },
+  ])
+}
+
 /**
  * Planifie (ou annule) le rappel si demain n’a pas d’activités prévues Batterie.
  */
 export async function rescheduleBatteryPlanningReminder(userId, options = {}) {
   if (!userId) return
 
+  const settings = options.settings ?? (await loadBatteryPlanningReminderSettings(userId))
+  try {
+    await rescheduleBatteryWeekPlanReminder(userId, settings)
+  } catch (err) {
+    console.error('rescheduleBatteryWeekPlanReminder:', err)
+  }
+
   await deletePendingByKinds(supabase, userId, REMINDER_KINDS)
 
-  const settings = options.settings ?? (await loadBatteryPlanningReminderSettings(userId))
   if (!settings.todo_promesse_reminder_enabled) return
 
   const todayISO = getLocalTodayISO()
