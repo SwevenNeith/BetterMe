@@ -1966,8 +1966,10 @@ async function confirmCategoryDelete() {
 
 const gridViewport = ref(null)
 const mobileGridViewport = ref(null)
-/** Hauteur d’1 heure en px — 30 min ≈ 70 px pour horaire + titre + catégorie sans coupe. */
-const HOUR_HEIGHT_PX = 60
+const controlsBar = ref(null)
+/** Hauteur d’1 heure : assez haute pour lire l’horaire et le titre sans zoomer. */
+const HOUR_HEIGHT_PX = 84
+const START_HOUR = 8
 const hourHeight = HOUR_HEIGHT_PX
 const dayGridStyle = {
   '--hour-height': `${HOUR_HEIGHT_PX}px`,
@@ -1980,14 +1982,53 @@ const formatHour = (hour) => {
   return `${String(hour).padStart(2, '0')}:00`
 }
 
-// Scrolls viewport to Daytime hours by default (starts at 8h30 to show 9h-17h)
-const scrollToStartingHour = () => {
-  if (gridViewport.value) {
-    gridViewport.value.scrollTop = 8.5 * hourHeight
+function pageScroller(el) {
+  let node = el?.parentElement
+  while (node && node !== document.documentElement) {
+    const { overflowY } = getComputedStyle(node)
+    const scrolls =
+      (overflowY === 'auto' || overflowY === 'scroll') &&
+      node.scrollHeight > node.clientHeight + 1 &&
+      node.clientHeight <= window.innerHeight + 2
+    if (scrolls) return node
+    node = node.parentElement
   }
-  if (mobileGridViewport.value) {
-    mobileGridViewport.value.scrollTop = 8.5 * hourHeight
-  }
+  return document.scrollingElement || document.documentElement
+}
+
+function syncControlsOffset() {
+  const bar = controlsBar.value
+  const wrapper = bar?.closest('.timetable-wrapper')
+  if (!bar || !wrapper) return 0
+  const height = bar.offsetHeight
+  wrapper.style.setProperty('--edt-controls-h', `${height}px`)
+  return height
+}
+
+/** Place 8 h sous les jours, sans cacher « Aujourd’hui » ni la navigation des semaines. */
+function scrollToStartingHour() {
+  const visible = [gridViewport.value, mobileGridViewport.value].find(
+    (el) => el && el.getClientRects().length,
+  )
+  const slot = visible?.querySelectorAll('.time-hour-slot')[START_HOUR]
+  if (!slot) return
+  const scroller = pageScroller(slot)
+  const controlsHeight = syncControlsOffset()
+  const header = visible
+    .closest('.weekly-grid-desktop, .mobile-day-content')
+    ?.querySelector('.grid-header-row')
+  const headerHeight = header?.offsetHeight || 0
+  const scrollerTop =
+    scroller === document.scrollingElement || scroller === document.documentElement
+      ? 0
+      : scroller.getBoundingClientRect().top
+  const delta = slot.getBoundingClientRect().top - scrollerTop - controlsHeight - headerHeight
+  scroller.scrollBy({ top: delta, behavior: 'auto' })
+  const label = slot.querySelector('.time-label')
+  const anchorBottom = (header || controlsBar.value)?.getBoundingClientRect().bottom
+  if (!label || anchorBottom == null) return
+  const overlap = anchorBottom - label.getBoundingClientRect().top + 10
+  if (overlap > 0) scroller.scrollBy({ top: -overlap, behavior: 'auto' })
 }
 
 watch(selectedDayIndex, () => {
@@ -1996,11 +2037,22 @@ watch(selectedDayIndex, () => {
   }, 50)
 })
 
+let controlsResizeObserver = null
+
 onMounted(() => {
-  // Let DOM render and scroll
+  syncControlsOffset()
+  const bar = controlsBar.value
+  if (bar && typeof ResizeObserver !== 'undefined') {
+    controlsResizeObserver = new ResizeObserver(() => syncControlsOffset())
+    controlsResizeObserver.observe(bar)
+  }
   setTimeout(() => {
     scrollToStartingHour()
   }, 100)
+})
+
+onUnmounted(() => {
+  controlsResizeObserver?.disconnect()
 })
 
 // Parse HH:MM to decimal hours (e.g. "10:30" -> 10.5)
@@ -2190,7 +2242,7 @@ const getPositionedEventsForDay = (dayIdx) => {
     </div>
 
     <!-- Navigation Bar -->
-    <div class="calendar-controls">
+    <div ref="controlsBar" class="calendar-controls">
       <div class="navigation-group">
         <button class="nav-arrow" @click="prevWeek" aria-label="Semaine précédente">
           <svg
@@ -3285,14 +3337,14 @@ const getPositionedEventsForDay = (dayIdx) => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 1.25rem 2rem 1rem;
+  padding: 0 2rem 2.5rem;
   background-color: #f9f6fd;
   height: 100vh;
   height: 100dvh;
   max-height: 100vh;
   max-height: 100dvh;
-  min-height: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   box-sizing: border-box;
 }
 
@@ -3319,6 +3371,7 @@ const getPositionedEventsForDay = (dayIdx) => {
 .page-header {
   flex: none;
   margin-bottom: 1rem;
+  padding-top: 1.25rem;
   position: relative;
   z-index: 1;
   width: 100%;
@@ -3551,15 +3604,19 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 /* ─── Navigation Controls ─── */
 .calendar-controls {
-  position: relative;
-  z-index: 1;
+  position: sticky;
+  top: 0;
+  z-index: 50;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0.75rem;
+  padding-top: 0.75rem;
+  padding-bottom: 0.65rem;
   flex-wrap: wrap;
+  background: #f9f6fd;
 }
 
 .navigation-group {
@@ -3577,6 +3634,10 @@ const getPositionedEventsForDay = (dayIdx) => {
 }
 
 @media (prefers-color-scheme: dark) {
+  .calendar-controls {
+    background: #1a1724;
+  }
+
   .navigation-group {
     background: rgba(30, 26, 40, 0.75);
     border: 1px solid rgba(213, 181, 234, 0.15);
@@ -3688,24 +3749,22 @@ const getPositionedEventsForDay = (dayIdx) => {
 .timetable-card {
   position: relative;
   z-index: 1;
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: none;
+  align-self: stretch;
   width: 100%;
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: #fffcfe;
   border-radius: 24px;
   border: 1px solid rgba(213, 181, 234, 0.3);
   box-shadow: 0 10px 30px rgba(173, 129, 190, 0.08);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   padding: 1.5rem;
 }
 
 @media (prefers-color-scheme: dark) {
   .timetable-card {
-    background: rgba(25, 20, 35, 0.85);
+    background: #241c2e;
     border: 1px solid rgba(213, 181, 234, 0.15);
   }
 }
@@ -3776,18 +3835,17 @@ const getPositionedEventsForDay = (dayIdx) => {
 /* ─── Desktop Weekly Grid (Hourly Layout) ─── */
 .weekly-grid-desktop {
   display: flex;
+  flex: none;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  background: rgba(255, 255, 255, 0.45);
+  background: #fffcfe;
   border-radius: 20px;
   border: 1px solid rgba(213, 181, 234, 0.2);
-  overflow: hidden;
+  overflow: visible;
 }
 
 @media (prefers-color-scheme: dark) {
   .weekly-grid-desktop {
-    background: rgba(25, 20, 35, 0.4);
+    background: #241c2e;
     border-color: rgba(213, 181, 234, 0.1);
   }
 }
@@ -3796,16 +3854,33 @@ const getPositionedEventsForDay = (dayIdx) => {
   display: flex;
   flex: none;
   align-items: center;
-  background: rgba(255, 255, 255, 0.8);
-  border-bottom: 1px solid rgba(213, 181, 234, 0.2);
-  padding: 0.75rem 0;
-  z-index: 10;
+  position: sticky;
+  top: var(--edt-controls-h, 4.75rem);
+  z-index: 40;
+  background: #fffcfe;
+  border-bottom: 1px solid rgba(213, 181, 234, 0.35);
+  padding: 0.85rem 0 0.7rem;
+  box-shadow: 0 12px 0 0 #fffcfe;
+}
+
+.grid-header-row::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: -1.5rem;
+  right: -1.5rem;
+  top: -2px;
+  bottom: -12px;
+  background: #fffcfe;
+  border-bottom: 1px solid rgba(213, 181, 234, 0.28);
 }
 
 @media (prefers-color-scheme: dark) {
-  .grid-header-row {
-    background: rgba(30, 26, 40, 0.9);
-    border-bottom-color: rgba(213, 181, 234, 0.1);
+  .grid-header-row,
+  .grid-header-row::before {
+    background: #241c2e;
+    box-shadow: 0 12px 0 0 #241c2e;
+    border-bottom-color: rgba(213, 181, 234, 0.16);
   }
 }
 
@@ -3980,13 +4055,10 @@ const getPositionedEventsForDay = (dayIdx) => {
   color: #95d1aa;
 }
 
-/* Scrollable Viewport */
+/* La journée entière est dans le flux de la page : on scrolle la page, pas un cadre interne. */
 .grid-scroll-viewport {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
   position: relative;
-  scroll-behavior: smooth;
+  overflow: visible;
 }
 
 /* Premium Rounded Scrollbar styling */
@@ -4034,10 +4106,10 @@ const getPositionedEventsForDay = (dayIdx) => {
 }
 
 .time-label {
-  font-size: 0.72rem;
+  font-size: 0.82rem;
   font-weight: 700;
   color: #72a098;
-  transform: translateY(-7px);
+  transform: translateY(-8px);
 }
 
 .grid-columns-container {
@@ -4115,7 +4187,7 @@ const getPositionedEventsForDay = (dayIdx) => {
   min-height: var(--event-block-height, 0px) !important;
 
   padding: 0.45rem 1.6rem 0.45rem 0.55rem !important;
-  z-index: 50;
+  z-index: 6;
   overflow: hidden;
   transform: translateY(-2px) scale(1.05);
   transform-origin: left top;
@@ -4593,10 +4665,9 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 /* Mobile Scrollable Viewport overrides */
 .grid-scroll-viewport--mobile {
-  flex: 1 1 auto;
   min-height: 0;
   max-height: none;
-  overflow-y: auto;
+  overflow: visible;
   position: relative;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.45);
