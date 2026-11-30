@@ -3285,10 +3285,15 @@ const getPositionedEventsForDay = (dayIdx) => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 2rem;
+  padding: 1.25rem 2rem 1rem;
   background-color: #f9f6fd;
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+  min-height: 0;
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -3312,7 +3317,8 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 /* ─── Page Header ─── */
 .page-header {
-  margin-bottom: 2rem;
+  flex: none;
+  margin-bottom: 1rem;
   position: relative;
   z-index: 1;
   width: 100%;
@@ -3367,9 +3373,10 @@ const getPositionedEventsForDay = (dayIdx) => {
 .hobbies-quick-reference {
   position: relative;
   z-index: 8;
+  flex: none;
   display: flex;
   align-items: center;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
   animation: fadeIn 0.25s ease;
 }
 
@@ -3525,6 +3532,7 @@ const getPositionedEventsForDay = (dayIdx) => {
 }
 
 .past-actual-hint {
+  flex: none;
   margin: -0.85rem 0 1.15rem;
   font-size: 0.84rem;
   line-height: 1.4;
@@ -3545,11 +3553,12 @@ const getPositionedEventsForDay = (dayIdx) => {
 .calendar-controls {
   position: relative;
   z-index: 1;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
   flex-wrap: wrap;
 }
 
@@ -3679,7 +3688,8 @@ const getPositionedEventsForDay = (dayIdx) => {
 .timetable-card {
   position: relative;
   z-index: 1;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
   background: rgba(255, 255, 255, 0.85);
   backdrop-filter: blur(16px);
@@ -3703,6 +3713,7 @@ const getPositionedEventsForDay = (dayIdx) => {
 /* ─── Day Tabs ─── */
 .day-tabs {
   display: none;
+  flex: none;
   justify-content: space-between;
   gap: 0.5rem;
   margin-bottom: 1.5rem;
@@ -3766,7 +3777,8 @@ const getPositionedEventsForDay = (dayIdx) => {
 .weekly-grid-desktop {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   background: rgba(255, 255, 255, 0.45);
   border-radius: 20px;
   border: 1px solid rgba(213, 181, 234, 0.2);
@@ -3782,6 +3794,7 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 .grid-header-row {
   display: flex;
+  flex: none;
   align-items: center;
   background: rgba(255, 255, 255, 0.8);
   border-bottom: 1px solid rgba(213, 181, 234, 0.2);
@@ -3812,6 +3825,7 @@ const getPositionedEventsForDay = (dayIdx) => {
 /* ─── All Day Events Styles (Desktop & Mobile) ─── */
 .all-day-row {
   display: flex;
+  flex: none;
   align-items: flex-start;
   background: rgba(255, 255, 255, 0.7);
   border-bottom: 1.5px solid rgba(213, 181, 234, 0.15);
@@ -3968,7 +3982,8 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 /* Scrollable Viewport */
 .grid-scroll-viewport {
-  max-height: 540px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   position: relative;
   scroll-behavior: smooth;
@@ -4542,7 +4557,9 @@ const getPositionedEventsForDay = (dayIdx) => {
 /* ─── Mobile View Layout ─── */
 .mobile-day-content {
   display: none;
+  flex: 1 1 auto;
   flex-direction: column;
+  min-height: 0;
   gap: 1rem;
 }
 
@@ -4576,7 +4593,9 @@ const getPositionedEventsForDay = (dayIdx) => {
 
 /* Mobile Scrollable Viewport overrides */
 .grid-scroll-viewport--mobile {
-  max-height: 480px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   overflow-y: auto;
   position: relative;
   border-radius: 16px;
