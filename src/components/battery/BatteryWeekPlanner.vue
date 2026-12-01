@@ -181,6 +181,24 @@ function chipStyle(activity) {
   return paintVars(categoryOf(activity?.category_id)?.color)
 }
 
+function pillStyle(cat, activeName) {
+  if (!cat) return {}
+  const color = cat.color || '#d5b5ea'
+  const active =
+    String(activeName || '').trim().toLowerCase() === String(cat.name || '').trim().toLowerCase()
+  const bg = String(color).startsWith('hsl')
+    ? color.replace(/hsl/i, 'hsla').replace(')', active ? ', 0.35)' : ', 0.15)')
+    : active
+      ? `${color}59`
+      : `${color}26`
+  return {
+    backgroundColor: bg,
+    color,
+    border: `2px solid ${active ? color : 'transparent'}`,
+    boxShadow: active ? `0 0 10px ${color}40` : 'none',
+  }
+}
+
 function colorForBlock(block) {
   if (!block) return ''
   if (block.color) return block.color
@@ -566,8 +584,18 @@ async function confirmDraft() {
   }
 }
 
+function closeDraft() {
+  if (saving.value) return
+  confirmDelete.value = false
+  draft.value = null
+}
+
 function onKeydown(event) {
   if (!props.open || event.key !== 'Escape' || saving.value) return
+  if (confirmDelete.value) {
+    confirmDelete.value = false
+    return
+  }
   if (draft.value) {
     draft.value = null
     return
@@ -671,100 +699,11 @@ watch(
         </label>
       </div>
 
-      <p v-if="errorMessage" class="week-plan__error" role="alert">{{ errorMessage }}</p>
+      <datalist id="week-plan-categories">
+        <option v-for="cat in categories" :key="cat.id" :value="cat.name" />
+      </datalist>
 
-      <div v-if="draft" class="week-plan__draft">
-        <label v-if="draft.id" class="week-plan__custom-cat week-plan__name-field">
-          Nom
-          <input v-model="draft.label" type="text" :disabled="saving" />
-        </label>
-        <p v-else class="week-plan__draft-title">{{ draft.label }}</p>
-        <label>
-          Début
-          <input v-model="draft.start" type="time" :disabled="saving" />
-        </label>
-        <label>
-          Fin
-          <input v-model="draft.end" type="time" :disabled="saving" />
-        </label>
-        <label v-if="!draft.activity?.category_id" class="week-plan__custom-cat">
-          <span class="week-plan__cat-label">
-            <span class="week-plan__swatch" :style="swatchStyle(draft.categoryName)" />
-            Catégorie
-          </span>
-          <input
-            v-model="draft.categoryName"
-            type="text"
-            list="week-plan-categories"
-            placeholder="Catégorie"
-            aria-label="Catégorie"
-            :disabled="saving"
-          />
-        </label>
-        <datalist id="week-plan-categories">
-          <option v-for="cat in categories" :key="cat.id" :value="cat.name" />
-        </datalist>
-        <div v-if="draft.id" class="week-plan__links">
-          <p class="week-plan__links-title">Activités liées, sans horaire</p>
-          <ul v-if="draftChildren.length" class="week-plan__link-list">
-            <li v-for="child in draftChildren" :key="child.id">
-              <span>{{ child.label }}</span>
-              <button type="button" :disabled="saving" @click="removeImplication(child.id)">Retirer</button>
-            </li>
-          </ul>
-          <p v-else class="week-plan__links-empty">Aucune implication pour l’instant.</p>
-          <div class="week-plan__link-add">
-            <input
-              v-model="linkQuery"
-              type="search"
-              placeholder="Lier une activité…"
-              aria-label="Activité à lier"
-              :disabled="saving"
-            />
-            <button
-              v-for="activity in linkSuggestions"
-              :key="activity.id"
-              type="button"
-              :disabled="saving"
-              @click="addImplication(activity)"
-            >
-              {{ activity.name }}
-            </button>
-            <button
-              v-if="showCustomLink"
-              type="button"
-              :disabled="saving"
-              @click="addImplication(null)"
-            >
-              Lier « {{ linkQueryText }} »
-            </button>
-          </div>
-        </div>
-        <div class="week-plan__draft-actions">
-          <button
-            v-if="draft.id && !confirmDelete"
-            type="button"
-            class="week-plan__delete"
-            :disabled="saving"
-            @click="confirmDelete = true"
-          >
-            Supprimer
-          </button>
-          <button
-            v-if="draft.id && confirmDelete"
-            type="button"
-            class="week-plan__delete"
-            :disabled="saving"
-            @click="deletePlanned"
-          >
-            Confirmer la suppression
-          </button>
-          <button type="button" :disabled="saving" @click="draft = null">Annuler</button>
-          <button type="button" class="week-plan__save" :disabled="saving" @click="confirmDraft">
-            {{ saving ? 'Enregistrement…' : draft.id ? 'Enregistrer' : 'Planifier' }}
-          </button>
-        </div>
-      </div>
+      <p v-if="errorMessage && !draft" class="week-plan__error" role="alert">{{ errorMessage }}</p>
 
       <div class="week-plan__grid-scroll">
         <div class="week-plan__grid">
@@ -825,6 +764,166 @@ watch(
         <p v-if="loadingWeek" class="week-plan__loading">Chargement de la semaine…</p>
       </div>
     </div>
+
+    <div v-if="draft" class="plan-pop" @mousedown.self="closeDraft">
+      <div
+        class="plan-pop__card"
+        role="dialog"
+        aria-modal="true"
+        :aria-labelledby="draft.id ? 'plan-pop-edit-title' : 'plan-pop-new-title'"
+      >
+        <header class="plan-pop__header">
+          <div>
+            <h3 :id="draft.id ? 'plan-pop-edit-title' : 'plan-pop-new-title'">
+              {{ draft.id ? 'Modifier l’activité' : draft.label }}
+            </h3>
+            <p>{{ dayLabelOf(draft.dayIso) }}</p>
+          </div>
+          <button type="button" class="plan-pop__close" aria-label="Fermer" :disabled="saving" @click="closeDraft">
+            ✕
+          </button>
+        </header>
+
+        <form class="plan-pop__form" @submit.prevent="confirmDraft">
+          <div v-if="draft.id" class="plan-pop__group">
+            <label for="plan-pop-name">Titre de l’activité</label>
+            <input id="plan-pop-name" v-model="draft.label" type="text" :disabled="saving" required />
+          </div>
+
+          <div class="plan-pop__group">
+            <label>Créneau horaire</label>
+            <div class="plan-pop__times">
+              <input v-model="draft.start" type="time" aria-label="Début" :disabled="saving" required />
+              <span>à</span>
+              <input v-model="draft.end" type="time" aria-label="Fin" :disabled="saving" required />
+            </div>
+          </div>
+
+          <div v-if="draft.activity?.category_id" class="plan-pop__group">
+            <label>Catégorie</label>
+            <span
+              class="plan-pop__cat-tag"
+              :style="pillStyle(categoryOf(draft.activity.category_id), categoryNameOf(draft.activity))"
+            >
+              {{ categoryOf(draft.activity.category_id)?.icon || '📌' }}
+              {{ categoryNameOf(draft.activity) }}
+            </span>
+          </div>
+          <div v-else class="plan-pop__group">
+            <label for="plan-pop-category">Catégorie</label>
+            <div v-if="categories.length" class="plan-pop__pills">
+              <button
+                v-for="cat in categories"
+                :key="cat.id"
+                type="button"
+                class="plan-pop__pill"
+                :style="pillStyle(cat, draft.categoryName)"
+                :disabled="saving"
+                @click="draft.categoryName = cat.name"
+              >
+                <span>{{ cat.icon || '📌' }}</span>
+                {{ cat.name }}
+              </button>
+            </div>
+            <input
+              id="plan-pop-category"
+              v-model="draft.categoryName"
+              type="text"
+              list="week-plan-categories"
+              placeholder="Ou saisis une autre catégorie…"
+              :disabled="saving"
+            />
+          </div>
+
+          <div v-if="draft.id" class="plan-pop__group">
+            <label for="plan-pop-link">Implications</label>
+            <p class="plan-pop__hint">Liées à cette activité, sans horaire.</p>
+            <ul v-if="draftChildren.length" class="plan-pop__links">
+              <li v-for="child in draftChildren" :key="child.id">
+                <span>{{ child.label }}</span>
+                <button
+                  type="button"
+                  :disabled="saving"
+                  :aria-label="`Retirer ${child.label}`"
+                  @click="removeImplication(child.id)"
+                >
+                  ×
+                </button>
+              </li>
+            </ul>
+            <p v-else class="plan-pop__empty">Aucune implication pour l’instant.</p>
+            <div class="plan-pop__linkbox">
+              <input
+                id="plan-pop-link"
+                v-model="linkQuery"
+                type="search"
+                placeholder="Lier une activité…"
+                :disabled="saving"
+              />
+              <div v-if="linkSuggestions.length || showCustomLink" class="plan-pop__suggest">
+                <button
+                  v-for="activity in linkSuggestions"
+                  :key="activity.id"
+                  type="button"
+                  :disabled="saving"
+                  @click="addImplication(activity)"
+                >
+                  {{ activity.name }}
+                </button>
+                <button v-if="showCustomLink" type="button" :disabled="saving" @click="addImplication(null)">
+                  Lier « {{ linkQueryText }} »
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p v-if="errorMessage" class="plan-pop__error" role="alert">{{ errorMessage }}</p>
+
+          <div class="plan-pop__actions">
+            <button
+              v-if="draft.id"
+              type="button"
+              class="plan-pop__delete"
+              :disabled="saving"
+              @click="confirmDelete = true"
+            >
+              Supprimer
+            </button>
+            <button type="submit" class="plan-pop__save" :disabled="saving">
+              {{ saving ? 'Enregistrement…' : draft.id ? 'Enregistrer les modifications' : 'Ajouter à ma semaine' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div
+      v-if="draft && confirmDelete"
+      class="plan-pop plan-pop--confirm"
+      @mousedown.self="confirmDelete = false"
+    >
+      <div
+        class="plan-pop__confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="plan-pop-delete-title"
+      >
+        <h3 id="plan-pop-delete-title">Supprimer cette activité ?</h3>
+        <p>
+          « {{ draft.label }} » sera retirée de la semaine<span v-if="draftChildren.length"
+            >, ainsi que {{ draftChildren.length }} implication{{
+              draftChildren.length > 1 ? 's' : ''
+            }}</span
+          >.
+        </p>
+        <div class="plan-pop__confirm-actions">
+          <button type="button" :disabled="saving" @click="confirmDelete = false">Annuler</button>
+          <button type="button" class="is-danger" :disabled="saving" @click="deletePlanned">
+            {{ saving ? 'Suppression…' : 'Supprimer' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
   </Teleport>
 </template>
@@ -865,8 +964,7 @@ watch(
 }
 
 .week-plan__header,
-.week-plan__nav,
-.week-plan__draft {
+.week-plan__nav {
   display: flex;
   flex: none;
   align-items: center;
@@ -915,8 +1013,7 @@ watch(
   color: #ad81be;
 }
 
-.week-plan__nav-btn,
-.week-plan__draft button {
+.week-plan__nav-btn {
   border: 1px solid rgba(173, 129, 190, 0.35);
   background: #fff;
   border-radius: 10px;
@@ -927,14 +1024,7 @@ watch(
   color: #2c3e50;
 }
 
-.week-plan__draft .week-plan__save {
-  background: #ad81be;
-  color: #fff;
-  border-color: transparent;
-}
-
 .week-plan__search input,
-.week-plan__draft input,
 .week-plan__custom input {
   width: 100%;
   border: 1px solid rgba(173, 129, 190, 0.35);
@@ -1018,34 +1108,6 @@ watch(
   margin: 0 0 0.6rem;
   color: #a93226;
   font-size: 0.88rem;
-}
-
-.week-plan__draft {
-  flex-wrap: wrap;
-  margin-bottom: 0.75rem;
-  padding: 0.65rem;
-  border-radius: 12px;
-  background: rgba(213, 181, 234, 0.16);
-}
-
-.week-plan__draft-title {
-  margin: 0;
-  font-weight: 800;
-}
-
-.week-plan__draft label {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: #5c6670;
-  min-width: 8rem;
-}
-
-.week-plan__draft-actions {
-  display: flex;
-  gap: 0.4rem;
 }
 
 .week-plan__grid-scroll {
@@ -1141,64 +1203,284 @@ watch(
   pointer-events: none;
 }
 
-.week-plan__links {
-  flex: 1 1 100%;
+.week-plan__loading {
+  padding: 0.4rem 0.7rem 0.6rem;
+}
+
+.plan-pop {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(4px);
+}
+
+.plan-pop--confirm {
+  z-index: 7;
+  background: rgba(44, 62, 80, 0.35);
+}
+
+.plan-pop__card,
+.plan-pop__confirm {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100% - 0.5rem);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 1.5rem;
+  border-radius: 24px;
+  border: 1px solid rgba(213, 181, 234, 0.4);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 20px 50px rgba(173, 129, 190, 0.25);
+}
+
+.plan-pop__confirm {
+  max-width: 30rem;
+  border-radius: 16px;
+}
+
+.plan-pop__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.plan-pop__header h3,
+.plan-pop__confirm h3 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: #2c3e50;
+  line-height: 1.3;
+}
+
+.plan-pop__confirm h3 {
+  color: #ad81be;
+  font-size: 1.05rem;
+}
+
+.plan-pop__header p,
+.plan-pop__confirm p,
+.plan-pop__hint,
+.plan-pop__empty {
+  margin: 0.25rem 0 0;
+  color: #6c757d;
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+
+.plan-pop__close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #6c757d;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.plan-pop__close:hover {
+  color: #ad81be;
+}
+
+.plan-pop__form,
+.plan-pop__group {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.45rem;
+  min-width: 0;
 }
 
-.week-plan__links-title {
-  margin: 0.15rem 0 0;
-  font-size: 0.78rem;
-  font-weight: 800;
-  color: #6d4d86;
+.plan-pop__form {
+  gap: 0.95rem;
 }
 
-.week-plan__links-empty {
-  margin: 0;
-  font-size: 0.78rem;
-  color: #6c757d;
+.plan-pop__group > label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #72a098;
 }
 
-.week-plan__link-list {
+.plan-pop__form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.75rem 1rem;
+  border-radius: 12px;
+  border: 1px solid rgba(213, 181, 234, 0.4);
+  background: #fff;
+  color: #2c3e50;
+  font: inherit;
+  font-size: 0.95rem;
+}
+
+.plan-pop__form input:focus {
+  outline: none;
+  border-color: #ad81be;
+  box-shadow: 0 0 0 3px rgba(173, 129, 190, 0.2);
+}
+
+.plan-pop__times {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.plan-pop__times input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+
+.plan-pop__times span {
+  flex: none;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #72a098;
+}
+
+.plan-pop__pills,
+.plan-pop__suggest,
+.plan-pop__links {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.4rem;
+}
+
+.plan-pop__links {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.week-plan__link-list li {
+.plan-pop__pill,
+.plan-pop__suggest button,
+.plan-pop__links li {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.15rem 0.3rem 0.15rem 0.55rem;
-  border-radius: 999px;
-  background: rgba(213, 181, 234, 0.22);
-  font-size: 0.78rem;
+  border-radius: 12px;
+  font-size: 0.82rem;
   font-weight: 700;
 }
 
-.week-plan__link-add {
+.plan-pop__pill,
+.plan-pop__suggest button {
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.plan-pop__suggest button {
+  border: 1px solid rgba(173, 129, 190, 0.35);
+  background: rgba(213, 181, 234, 0.16);
+  color: #6d4d86;
+}
+
+.plan-pop__cat-tag,
+.plan-pop__links li {
+  padding: 0.35rem 0.7rem;
+  background: rgba(213, 181, 234, 0.18);
+  color: #6d4d86;
+}
+
+.plan-pop__links button {
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.plan-pop__links button:hover {
+  background: rgba(192, 57, 43, 0.12);
+  color: #c0392b;
+}
+
+.plan-pop__linkbox {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  align-items: center;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  background: rgba(213, 181, 234, 0.12);
+  border: 1px solid rgba(173, 129, 190, 0.25);
 }
 
-.week-plan__link-add input {
-  flex: 1 1 12rem;
+.plan-pop__error {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: rgba(220, 53, 69, 0.1);
+  border: 1px solid rgba(220, 53, 69, 0.28);
+  color: #b02a37;
+  font-size: 0.82rem;
+  font-weight: 650;
 }
 
-.week-plan__draft .week-plan__delete {
-  color: #a93226;
-  border-color: rgba(169, 50, 38, 0.4);
+.plan-pop__actions,
+.plan-pop__confirm-actions {
+  display: flex;
+  gap: 0.65rem;
 }
 
-.week-plan__loading {
-  padding: 0.4rem 0.7rem 0.6rem;
+.plan-pop__actions {
+  margin-top: 0.15rem;
+}
+
+.plan-pop__delete,
+.plan-pop__save,
+.plan-pop__confirm-actions button {
+  flex: 1;
+  min-height: 2.8rem;
+  padding: 0.7rem 0.8rem;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.plan-pop__delete,
+.plan-pop__confirm-actions button {
+  background: rgba(192, 57, 43, 0.1);
+  color: #c0392b;
+}
+
+.plan-pop__confirm-actions button:first-child {
+  border: 1px solid rgba(213, 181, 234, 0.45);
+  background: transparent;
+  color: #ad81be;
+}
+
+.plan-pop__save,
+.plan-pop__confirm-actions .is-danger {
+  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+  color: #fff;
+}
+
+.plan-pop__confirm-actions .is-danger {
+  background: #c0392b;
+}
+
+.plan-pop__delete:disabled,
+.plan-pop__save:disabled,
+.plan-pop__confirm-actions button:disabled,
+.plan-pop__pill:disabled,
+.plan-pop__suggest button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 .visually-hidden {
@@ -1227,19 +1509,12 @@ watch(
     background: #2c2438;
   }
 
-  .week-plan__nav-btn,
-  .week-plan__draft button {
+  .week-plan__nav-btn {
     background: #2c2438;
     color: #f4eef8;
   }
 
-  .week-plan__draft .week-plan__save {
-    background: #ad81be;
-    color: #fff;
-  }
-
   .week-plan__search input,
-  .week-plan__draft input,
   .week-plan__custom input {
     background: #1c1724;
     color: #f4eef8;
@@ -1251,6 +1526,33 @@ watch(
   }
 
   .week-plan__hint {
+    color: #d5b5ea;
+  }
+
+  .plan-pop__card,
+  .plan-pop__confirm {
+    background: rgba(25, 20, 35, 0.96);
+    border-color: rgba(213, 181, 234, 0.2);
+  }
+
+  .plan-pop__header h3,
+  .plan-pop__confirm h3,
+  .plan-pop__form input {
+    color: #f0e8f8;
+  }
+
+  .plan-pop__form input {
+    background: rgba(0, 0, 0, 0.3);
+    border-color: rgba(213, 181, 234, 0.2);
+  }
+
+  .plan-pop__linkbox {
+    background: rgba(173, 129, 190, 0.1);
+    border-color: rgba(213, 181, 234, 0.2);
+  }
+
+  .plan-pop__suggest button,
+  .plan-pop__links li {
     color: #d5b5ea;
   }
 }
