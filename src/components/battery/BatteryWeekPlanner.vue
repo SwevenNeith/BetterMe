@@ -1,8 +1,15 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { supabase } from '../../lib/supabase.js'
-import { BATTERY_ENTRY_KINDS } from '../../constants/battery/battery.js'
-import { addBatteryEntry, listBatteryHistory } from '../../services/battery/batteryDays.js'
+import { BATTERY_ENTRY_KINDS, BATTERY_SOURCE_TYPES } from '../../constants/battery/battery.js'
+import {
+  addBatteryEntry,
+  deleteBatteryEntry,
+  listBatteryHistory,
+  updateBatteryEntry,
+} from '../../services/battery/batteryDays.js'
+import { ensureTimetableCategory } from '../../services/timetable/timetableEvents.js'
+import { deleteTimetableEvent } from '../../services/todo/todoTimetableLink.js'
 import { useTimetableCacheStore } from '../../stores/timetableCache.js'
 import { addDaysISO } from '../../utils/habit/habitCalendar.js'
 import { normalizeHhMm, validatePlannedSlot } from '../../utils/battery/batteryTime.js'
@@ -32,9 +39,13 @@ const SUGGEST_LIMIT = 12
 const SEARCH_LIMIT = 16
 
 const search = ref('')
+const linkQuery = ref('')
+const confirmDelete = ref(false)
 const customCategoryName = ref('')
 const weekMonday = ref(defaultPlanWeekMonday())
 const blocks = ref([])
+/** Entrées prévues de la semaine, y compris les implications sans horaire. */
+const plannedEntries = ref([])
 /** @type {import('vue').Ref<Record<string, number>>} */
 const usageCount = ref({})
 const loadingWeek = ref(false)
@@ -95,6 +106,30 @@ const matchingActivities = computed(() => {
 const showCustomChip = computed(() => {
   const q = searchQuery.value.toLowerCase()
   if (!q) return false
+  return !props.activities.some((activity) => String(activity.name || '').trim().toLowerCase() === q)
+})
+
+const draftChildren = computed(() => {
+  const parentId = draft.value?.id
+  if (!parentId) return []
+  return plannedEntries.value.filter((entry) => entry.implied_by_entry_id === parentId)
+})
+
+const linkQueryText = computed(() => linkQuery.value.trim())
+
+const linkSuggestions = computed(() => {
+  const q = linkQueryText.value.toLowerCase()
+  const taken = new Set(draftChildren.value.map((entry) => entry.activity_id).filter(Boolean))
+  if (draft.value?.activity?.id) taken.add(draft.value.activity.id)
+  return props.activities
+    .filter((activity) => !taken.has(activity.id))
+    .filter((activity) => !q || String(activity.name || '').toLowerCase().includes(q))
+    .slice(0, 6)
+})
+
+const showCustomLink = computed(() => {
+  const q = linkQueryText.value.toLowerCase()
+  if (!q || !draft.value?.id) return false
   return !props.activities.some((activity) => String(activity.name || '').trim().toLowerCase() === q)
 })
 
@@ -171,6 +206,8 @@ function swatchStyle(name) {
 
 function resetPlanner() {
   search.value = ''
+  linkQuery.value = ''
+  confirmDelete.value = false
   customCategoryName.value = defaultCategoryName()
   draft.value = null
   errorMessage.value = ''
@@ -261,24 +298,40 @@ async function loadWeek() {
       from: weekMonday.value,
       to: sunday,
     })
+    const planned = []
     const next = []
     for (const day of history) {
+      const dayIso = String(day.day_date).slice(0, 10)
       for (const entry of day.entries || []) {
         if (entry.kind !== BATTERY_ENTRY_KINDS.PLANNED) continue
         const start = normalizeHhMm(entry.planned_start)
         const end = normalizeHhMm(entry.planned_end)
-        if (!start || !end) continue
+        planned.push({
+          id: entry.id,
+          dayIso,
+          label: entry.label,
+          activity_id: entry.activity_id || null,
+          implied_by_entry_id: entry.implied_by_entry_id || null,
+          start,
+          end,
+        })
+        if (entry.implied_by_entry_id || !start || !end) continue
         const activity = props.activities.find((item) => item.id === entry.activity_id)
         next.push({
           id: entry.id,
-          dayIso: String(day.day_date).slice(0, 10),
+          dayIso,
           label: entry.label,
           start,
           end,
+          activityId: entry.activity_id || null,
+          edtCategoryId: entry.edt_category_id || null,
+          sourceType: entry.source_type || null,
+          sourceId: entry.source_id || null,
           color: categoryOf(activity?.category_id)?.color || categoryOf(entry.edt_category_id)?.color || '',
         })
       }
     }
+    plannedEntries.value = planned
     blocks.value = next
   } catch (err) {
     console.error(err)
@@ -293,6 +346,51 @@ function minutesOf(hhmm) {
   if (!value) return null
   const [h, m] = value.split(':').map(Number)
   return h * 60 + m
+}
+
+function shownBlock(block) {
+  if (draft.value?.id !== block.id) return block
+  return {
+    ...block,
+    label: draft.value.label,
+    start: draft.value.start,
+    end: draft.value.end,
+    color: categoryByName(draft.value.categoryName)?.color || block.color,
+  }
+}
+
+function implicationCount(entryId) {
+  return plannedEntries.value.filter((entry) => entry.implied_by_entry_id === entryId).length
+}
+
+function openBlock(block) {
+  const activity = block.activityId
+    ? props.activities.find((item) => item.id === block.activityId) || null
+    : null
+  draft.value = {
+    id: block.id,
+    label: block.label,
+    activity,
+    dayIso: block.dayIso,
+    start: block.start,
+    end: block.end,
+    categoryName:
+      categoryNameOf(activity) || categoryOf(block.edtCategoryId)?.name || defaultCategoryName(),
+    sourceType: block.sourceType || null,
+    sourceId: block.sourceId || null,
+  }
+  linkQuery.value = ''
+  confirmDelete.value = false
+  errorMessage.value = ''
+}
+
+function dayLabelOf(dayIso) {
+  const [y, m, d] = dayIso.split('-').map(Number)
+  return new Date(y, m - 1, d).toLocaleDateString('fr-FR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  })
 }
 
 function blockStyle(block) {
@@ -310,6 +408,112 @@ function blockStyle(block) {
   }
 }
 
+async function saveExisting(current) {
+  /** @type {Record<string, unknown>} */
+  const patch = {
+    label: current.label,
+    planned_start: current.start,
+    planned_end: current.end,
+  }
+  if (!current.activity?.category_id) {
+    const categoryName = String(current.categoryName || '').trim()
+    if (!categoryName) {
+      errorMessage.value = 'Choisis une catégorie pour cette activité.'
+      return
+    }
+    const ensured = await ensureTimetableCategory(
+      supabase,
+      props.userId,
+      categoryName,
+      props.categories,
+    )
+    if (ensured.category?.id && !String(ensured.category.id).startsWith('temp-')) {
+      patch.edt_category_id = ensured.category.id
+      if (current.sourceType === BATTERY_SOURCE_TYPES.TIMETABLE && current.sourceId) {
+        await supabase
+          .from('timetable_events')
+          .update({ category: ensured.category.id })
+          .eq('id', current.sourceId)
+          .eq('user_id', props.userId)
+      }
+    }
+  }
+  await updateBatteryEntry(supabase, props.userId, current.id, patch)
+  useTimetableCacheStore().$patch({ isValid: false })
+  emit(
+    'planned',
+    `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)} (${current.start} – ${current.end}).`,
+  )
+  draft.value = null
+  await loadWeek()
+}
+
+async function addImplication(activity) {
+  const parent = draft.value
+  if (!parent?.id || !props.userId || saving.value) return
+  const chosen = activity || null
+  const label = String(chosen?.name || linkQuery.value || '').trim()
+  if (!label) return
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    await addBatteryEntry(supabase, props.userId, parent.dayIso, {
+      label,
+      cost: chosen?.default_cost ?? 1,
+      kind: BATTERY_ENTRY_KINDS.PLANNED,
+      activity_id: chosen?.id || null,
+      priority: chosen?.priority,
+      implied_by_entry_id: parent.id,
+    })
+    linkQuery.value = ''
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de lier cette activité.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeImplication(entryId) {
+  if (!entryId || !props.userId || saving.value) return
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    await deleteBatteryEntry(supabase, props.userId, entryId)
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de retirer cette implication.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deletePlanned() {
+  const current = draft.value
+  if (!current?.id || !props.userId || saving.value) return
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    if (current.sourceType === BATTERY_SOURCE_TYPES.TIMETABLE && current.sourceId) {
+      await deleteTimetableEvent(supabase, props.userId, current.sourceId)
+    } else {
+      await deleteBatteryEntry(supabase, props.userId, current.id)
+    }
+    useTimetableCacheStore().$patch({ isValid: false })
+    emit('planned', `« ${current.label} » retiré de la semaine.`)
+    draft.value = null
+    confirmDelete.value = false
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de supprimer cette activité.'
+  } finally {
+    saving.value = false
+  }
+}
+
 async function confirmDraft() {
   const current = draft.value
   if (!current || !props.userId || saving.value) return
@@ -321,6 +525,10 @@ async function confirmDraft() {
   saving.value = true
   errorMessage.value = ''
   try {
+    if (current.id) {
+      await saveExisting(current)
+      return
+    }
     /** @type {Record<string, unknown>} */
     const payload = {
       label: current.label,
@@ -342,21 +550,17 @@ async function confirmDraft() {
     }
     await addBatteryEntry(supabase, props.userId, current.dayIso, payload)
     useTimetableCacheStore().$patch({ isValid: false })
-    const [y, m, d] = current.dayIso.split('-').map(Number)
-    const dayLabel = new Date(y, m - 1, d).toLocaleDateString('fr-FR', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-    })
     emit(
       'planned',
-      `« ${current.label} » planifié le ${dayLabel} (${current.start} – ${current.end}).`,
+      `« ${current.label} » planifié le ${dayLabelOf(current.dayIso)} (${current.start} – ${current.end}).`,
     )
     draft.value = null
     await loadWeek()
   } catch (err) {
     console.error(err)
-    errorMessage.value = err?.message || 'Impossible de planifier cette activité.'
+    errorMessage.value =
+      err?.message ||
+      (current.id ? 'Impossible d’enregistrer cette activité.' : 'Impossible de planifier cette activité.')
   } finally {
     saving.value = false
   }
@@ -402,7 +606,7 @@ watch(
         <div>
           <h2 id="week-plan-title" class="week-plan__title">Planifier ma semaine</h2>
           <p class="week-plan__sub">
-            Glisse une activité sur un jour et une heure, puis ajuste le créneau.
+            Glisse une activité sur un jour et une heure. Clique un créneau pour le modifier, le supprimer ou y lier des activités.
           </p>
         </div>
         <button type="button" class="week-plan__close" aria-label="Fermer" @click="emit('close')">×</button>
@@ -470,7 +674,11 @@ watch(
       <p v-if="errorMessage" class="week-plan__error" role="alert">{{ errorMessage }}</p>
 
       <div v-if="draft" class="week-plan__draft">
-        <p class="week-plan__draft-title">{{ draft.label }}</p>
+        <label v-if="draft.id" class="week-plan__custom-cat week-plan__name-field">
+          Nom
+          <input v-model="draft.label" type="text" :disabled="saving" />
+        </label>
+        <p v-else class="week-plan__draft-title">{{ draft.label }}</p>
         <label>
           Début
           <input v-model="draft.start" type="time" :disabled="saving" />
@@ -496,10 +704,64 @@ watch(
         <datalist id="week-plan-categories">
           <option v-for="cat in categories" :key="cat.id" :value="cat.name" />
         </datalist>
+        <div v-if="draft.id" class="week-plan__links">
+          <p class="week-plan__links-title">Activités liées, sans horaire</p>
+          <ul v-if="draftChildren.length" class="week-plan__link-list">
+            <li v-for="child in draftChildren" :key="child.id">
+              <span>{{ child.label }}</span>
+              <button type="button" :disabled="saving" @click="removeImplication(child.id)">Retirer</button>
+            </li>
+          </ul>
+          <p v-else class="week-plan__links-empty">Aucune implication pour l’instant.</p>
+          <div class="week-plan__link-add">
+            <input
+              v-model="linkQuery"
+              type="search"
+              placeholder="Lier une activité…"
+              aria-label="Activité à lier"
+              :disabled="saving"
+            />
+            <button
+              v-for="activity in linkSuggestions"
+              :key="activity.id"
+              type="button"
+              :disabled="saving"
+              @click="addImplication(activity)"
+            >
+              {{ activity.name }}
+            </button>
+            <button
+              v-if="showCustomLink"
+              type="button"
+              :disabled="saving"
+              @click="addImplication(null)"
+            >
+              Lier « {{ linkQueryText }} »
+            </button>
+          </div>
+        </div>
         <div class="week-plan__draft-actions">
+          <button
+            v-if="draft.id && !confirmDelete"
+            type="button"
+            class="week-plan__delete"
+            :disabled="saving"
+            @click="confirmDelete = true"
+          >
+            Supprimer
+          </button>
+          <button
+            v-if="draft.id && confirmDelete"
+            type="button"
+            class="week-plan__delete"
+            :disabled="saving"
+            @click="deletePlanned"
+          >
+            Confirmer la suppression
+          </button>
           <button type="button" :disabled="saving" @click="draft = null">Annuler</button>
           <button type="button" class="week-plan__save" :disabled="saving" @click="confirmDraft">
-            {{ saving ? 'Enregistrement…' : 'Planifier' }}
+            {{ saving ? 'Enregistrement…' : draft.id ? 'Enregistrer' : 'Planifier' }}
           </button>
         </div>
       </div>
@@ -533,13 +795,25 @@ watch(
               v-for="block in blocks.filter((item) => item.dayIso === day.iso)"
               :key="block.id"
               class="week-plan__block"
-              :style="blockStyle(block)"
+              :class="{ 'is-selected': draft?.id === block.id }"
+              :style="blockStyle(shownBlock(block))"
+              role="button"
+              tabindex="0"
+              :title="`Modifier « ${block.label} »`"
+              @click.stop="openBlock(block)"
+              @keydown.enter.prevent="openBlock(block)"
             >
-              <strong>{{ block.label }}</strong>
-              <span>{{ block.start }}–{{ block.end }}</span>
+              <strong>{{ shownBlock(block).label }}</strong>
+              <span>
+                {{ shownBlock(block).start }}–{{ shownBlock(block).end }}
+                <template v-if="implicationCount(block.id)">
+                  · {{ implicationCount(block.id) }}
+                  {{ implicationCount(block.id) > 1 ? 'liées' : 'liée' }}
+                </template>
+              </span>
             </div>
             <div
-              v-if="draft?.dayIso === day.iso"
+              v-if="draft?.dayIso === day.iso && !draft.id"
               class="week-plan__block week-plan__block--draft"
               :style="blockStyle(draft)"
             >
@@ -844,7 +1118,13 @@ watch(
   color: var(--cat-ink, #4a2f5c);
   font-size: 0.72rem;
   line-height: 1.2;
-  pointer-events: none;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.week-plan__block.is-selected {
+  outline: 2px solid var(--cat, #6d4d86);
+  outline-offset: -2px;
 }
 
 .week-plan__block strong,
@@ -858,6 +1138,63 @@ watch(
 .week-plan__block--draft {
   outline: 2px dashed var(--cat, #6d4d86);
   outline-offset: -2px;
+  pointer-events: none;
+}
+
+.week-plan__links {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.week-plan__links-title {
+  margin: 0.15rem 0 0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #6d4d86;
+}
+
+.week-plan__links-empty {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #6c757d;
+}
+
+.week-plan__link-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.week-plan__link-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.3rem 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(213, 181, 234, 0.22);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.week-plan__link-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.week-plan__link-add input {
+  flex: 1 1 12rem;
+}
+
+.week-plan__draft .week-plan__delete {
+  color: #a93226;
+  border-color: rgba(169, 50, 38, 0.4);
 }
 
 .week-plan__loading {
