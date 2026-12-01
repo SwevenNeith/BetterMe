@@ -106,6 +106,7 @@ const EVENING_META = {
 const userId = ref(null)
 const selectedDate = ref(getLocalTodayISO())
 const dayPickerRef = ref(null)
+const pageRef = ref(null)
 const isLoading = ref(false)
 const isSaving = ref(false)
 const loadError = ref('')
@@ -595,9 +596,35 @@ async function loadActivities() {
   }
 }
 
-async function loadDay() {
+function scrollingElement() {
+  let node = pageRef.value
+  while (node) {
+    const overflow = getComputedStyle(node).overflowY
+    if (
+      (overflow === 'auto' || overflow === 'scroll') &&
+      node.scrollHeight > node.clientHeight + 2
+    ) {
+      return node
+    }
+    node = node.parentElement
+  }
+  return document.scrollingElement || document.documentElement
+}
+
+function readScroll() {
+  const scroller = scrollingElement()
+  return { scroller, top: scroller?.scrollTop || 0 }
+}
+
+function writeScroll(saved) {
+  if (!saved?.scroller) return
+  saved.scroller.scrollTop = saved.top
+}
+
+async function loadDay({ preserveScroll = false } = {}) {
   if (!userId.value) return
-  isLoading.value = true
+  const savedScroll = preserveScroll ? readScroll() : null
+  if (!preserveScroll) isLoading.value = true
   loadError.value = ''
   try {
     settings.value = await getBatterySettings(supabase, userId.value)
@@ -612,12 +639,19 @@ async function loadDay() {
     eveningFeeling.value = result.day.evening_feeling
   } catch (err) {
     console.error(err)
-    loadError.value =
+    const message =
       err?.message?.includes('battery_') || err?.code === '42P01'
         ? 'Tables Batterie introuvables. Exécute scripts/create-battery.sql dans Supabase.'
         : 'Impossible de charger la journée.'
+    if (preserveScroll) statusMessage.value = message
+    else loadError.value = message
   } finally {
-    isLoading.value = false
+    if (!preserveScroll) isLoading.value = false
+    if (savedScroll) {
+      await nextTick()
+      writeScroll(savedScroll)
+      requestAnimationFrame(() => writeScroll(savedScroll))
+    }
   }
 }
 
@@ -756,6 +790,7 @@ async function submitEntry() {
   }
   isSaving.value = true
   statusMessage.value = ''
+  const savedScroll = readScroll()
   try {
     const { category, categories: nextCats } = await ensureTimetableCategory(
       supabase,
@@ -817,11 +852,16 @@ async function submitEntry() {
     await loadActivities()
     statusMessage.value =
       entryKind.value === BATTERY_ENTRY_KINDS.PLANNED ? 'Ajouté au plan (+ EDT)' : 'Activité ajoutée'
+    await nextTick()
+    pageRef.value?.querySelector('.entry-search-input')?.focus({ preventScroll: true })
   } catch (err) {
     console.error(err)
     statusMessage.value = err?.message || 'Erreur'
   } finally {
     isSaving.value = false
+    await nextTick()
+    writeScroll(savedScroll)
+    requestAnimationFrame(() => writeScroll(savedScroll))
   }
 }
 
@@ -955,23 +995,29 @@ async function onEntryDrop(kind, targetId, event) {
   } catch (err) {
     console.error(err)
     statusMessage.value = err?.message || 'Impossible de réordonner'
-    await loadDay()
+    await loadDay({ preserveScroll: true })
   }
 }
-async function markPlannedDone(entry) {
+async function markPlannedDone(entry, event) {
   if (!userId.value || !entry?.id || completingPlannedId.value) return
   if (isPlannedEntryDone(entry)) return
+  event?.currentTarget?.blur?.()
+  const savedScroll = readScroll()
   completingPlannedId.value = entry.id
   statusMessage.value = ''
   try {
-    await completePlannedBatteryEntry(supabase, userId.value, entry.id)
-    await loadDay()
+    const result = await completePlannedBatteryEntry(supabase, userId.value, entry.id)
+    day.value = result.day
+    await setEntriesWithEdt(result.entries)
     statusMessage.value = 'Marqué comme fait'
   } catch (err) {
     console.error(err)
     statusMessage.value = err?.message || 'Impossible de marquer comme fait'
   } finally {
     completingPlannedId.value = null
+    await nextTick()
+    writeScroll(savedScroll)
+    requestAnimationFrame(() => writeScroll(savedScroll))
   }
 }
 
@@ -1072,7 +1118,7 @@ async function confirmDeleteEntry(alsoDeleteLinked = false) {
       await deleteBatteryEntry(supabase, userId.value, entry.id)
     }
 
-    await loadDay()
+    await loadDay({ preserveScroll: true })
     pendingDeleteEntry.value = null
     statusMessage.value = 'Supprimé'
   } catch (err) {
@@ -1164,7 +1210,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="battery-page">
+  <div ref="pageRef" class="battery-page">
     <div class="bg-blob bg-blob--a" aria-hidden="true" />
     <div class="bg-blob bg-blob--b" aria-hidden="true" />
 
@@ -1601,7 +1647,8 @@ onUnmounted(() => {
                     class="fait-btn"
                     :disabled="completingPlannedId === row.entry.id"
                     :aria-label="`Marquer « ${row.entry.label} » comme fait`"
-                    @click.stop="markPlannedDone(row.entry)"
+                    @mousedown.prevent
+                    @click.stop="markPlannedDone(row.entry, $event)"
                   >
                     {{ completingPlannedId === row.entry.id ? '…' : 'Fait' }}
                   </button>
