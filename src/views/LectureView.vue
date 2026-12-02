@@ -259,6 +259,22 @@ function goToPage(page) {
   readingGridRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+const pageDraft = ref(String(currentPage.value))
+
+watch(currentPage, (page) => {
+  pageDraft.value = String(page)
+})
+
+function commitPageDraft() {
+  const parsed = Number.parseInt(String(pageDraft.value).trim(), 10)
+  if (!Number.isFinite(parsed)) {
+    pageDraft.value = String(currentPage.value)
+    return
+  }
+  goToPage(parsed)
+  pageDraft.value = String(currentPage.value)
+}
+
 const booksSubtitle = computed(() => {
   if (libraryMode.value === 'catalog') {
     return 'Catalogue Open Library — ajoute ou retrouve tes livres sans perdre tes données Lecture.'
@@ -454,6 +470,10 @@ function openPickModal() {
 
 function closePickModal() {
   pickModalOpen.value = false
+}
+
+function bookLegacyCovers(book) {
+  return [book?.open_library_cover_url, book?.cover_image_url].filter(Boolean)
 }
 
 function openBookPage(book) {
@@ -697,10 +717,13 @@ watch(booksPerPage, () => {
                   @click="openBookPage(book)"
                 >
                   <OpenLibraryCoverImg
-                    v-if="book.coverUrl || book.open_library_work_key || book.coverCandidates?.length"
+                    v-if="book.coverUrl || book.open_library_work_key || book.coverCandidates?.length || book.title"
                     :src="book.coverUrl"
                     :candidates="book.coverCandidates"
+                    :legacy-covers="bookLegacyCovers(book)"
                     :work-key="book.open_library_work_key"
+                    :title="book.title"
+                    :author="book.author"
                     :alt="`Couverture de ${book.title}`"
                     img-class="reading-book-cover"
                     loading="lazy"
@@ -729,10 +752,13 @@ watch(booksPerPage, () => {
                   @click="openBookPage(book)"
                 >
                   <OpenLibraryCoverImg
-                    v-if="book.coverUrl || book.open_library_work_key || book.coverCandidates?.length"
+                    v-if="book.coverUrl || book.open_library_work_key || book.coverCandidates?.length || book.title"
                     :src="book.coverUrl"
                     :candidates="book.coverCandidates"
+                    :legacy-covers="bookLegacyCovers(book)"
                     :work-key="book.open_library_work_key"
+                    :title="book.title"
+                    :author="book.author"
                     :alt="`Couverture de ${book.title}`"
                     img-class="reading-book-cover"
                     loading="lazy"
@@ -762,9 +788,20 @@ watch(booksPerPage, () => {
               >
                 ‹
               </button>
-              <span class="reading-pagination__label">
-                Page {{ currentPage }} / {{ totalPages }}
-              </span>
+              <label class="reading-pagination__label">
+                Page
+                <input
+                  v-model="pageDraft"
+                  class="reading-pagination__input"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="off"
+                  aria-label="Numéro de page"
+                  @keydown.enter.prevent="commitPageDraft"
+                  @blur="commitPageDraft"
+                />
+                / {{ totalPages }}
+              </label>
               <button
                 type="button"
                 class="reading-pagination__btn"
@@ -1181,11 +1218,32 @@ watch(booksPerPage, () => {
 }
 
 .reading-pagination__label {
-  min-width: 6.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
   text-align: center;
   font-size: 0.88rem;
   font-weight: 700;
   color: #6c757d;
+}
+
+.reading-pagination__input {
+  width: 3.4rem;
+  height: 2rem;
+  padding: 0 0.35rem;
+  border-radius: 10px;
+  border: 1px solid rgba(213, 181, 234, 0.45);
+  background: rgba(255, 255, 255, 0.85);
+  color: #6b4f7c;
+  font: inherit;
+  font-weight: 800;
+  text-align: center;
+}
+
+.reading-pagination__input:focus-visible {
+  outline: 2px solid rgba(173, 129, 190, 0.65);
+  outline-offset: 2px;
 }
 
 .reading-book {
@@ -1200,6 +1258,7 @@ watch(booksPerPage, () => {
   background: transparent;
   cursor: pointer;
   border-radius: 5px;
+  overflow: hidden;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -1300,6 +1359,12 @@ watch(booksPerPage, () => {
 
   .reading-pagination__label {
     color: #adb5bd;
+  }
+
+  .reading-pagination__input {
+    background: rgba(35, 30, 48, 0.85);
+    border-color: rgba(213, 181, 234, 0.28);
+    color: #f0e8f8;
   }
 
   .reading-section__title {
