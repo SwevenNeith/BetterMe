@@ -33,6 +33,7 @@ const emit = defineEmits(['close', 'planned'])
 const HOUR_START = 7
 const HOUR_END = 22
 const HOUR_PX = 34
+const BLOCK_GAP_PX = 3
 const hours = Array.from({ length: HOUR_END - HOUR_START + 1 }, (_, index) => HOUR_START + index)
 
 const SUGGEST_LIMIT = 12
@@ -411,19 +412,109 @@ function dayLabelOf(dayIso) {
   })
 }
 
-function blockStyle(block) {
+function blockStyle(block, heightPx) {
   const startMin = minutesOf(block.start)
   const endMin = minutesOf(block.end)
   const paint = paintVars(colorForBlock(block))
   if (startMin == null || endMin == null) return paint
   const span = endMin > startMin ? endMin - startMin : 60
   const top = ((startMin - HOUR_START * 60) / 60) * HOUR_PX
-  const height = Math.max(22, (span / 60) * HOUR_PX - 2)
+  const height = heightPx ?? Math.max(12, (span / 60) * HOUR_PX - BLOCK_GAP_PX)
   return {
     ...paint,
     top: `${Math.max(0, top)}px`,
-    height: `${height}px`,
+    height: `${Math.max(0, height)}px`,
   }
+}
+
+function laidOutHeight(start, end, nextStart) {
+  const spanPx = ((end - start) / 60) * HOUR_PX
+  let height = spanPx - BLOCK_GAP_PX
+  if (nextStart != null && nextStart > start) {
+    const maxH = ((nextStart - start) / 60) * HOUR_PX - BLOCK_GAP_PX
+    height = Math.min(height, maxH)
+  }
+  return Math.max(0, height)
+}
+
+function layoutDay(dayIso) {
+  const items = blocks.value
+    .filter((item) => item.dayIso === dayIso)
+    .map((item) => shownBlock(item))
+  if (draft.value?.dayIso === dayIso && !draft.value.id) {
+    items.push({ ...draft.value, id: 'draft' })
+  }
+
+  const mapped = []
+  for (const block of items) {
+    const start = minutesOf(block.start)
+    if (start == null) continue
+    const endRaw = minutesOf(block.end)
+    const end = endRaw != null && endRaw > start ? endRaw : start + 60
+    mapped.push({ block, start, end })
+  }
+  mapped.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start))
+
+  const groups = []
+  for (const item of mapped) {
+    const group = groups.find((members) =>
+      members.some((member) => item.start < member.end && item.end > member.start),
+    )
+    if (group) group.push(item)
+    else groups.push([item])
+  }
+
+  const placed = []
+  for (const group of groups) {
+    const columns = []
+    for (const item of group) {
+      const column = columns.find(
+        (members) => !members.some((member) => item.start < member.end && item.end > member.start),
+      )
+      if (column) {
+        column.push(item)
+        item.colIndex = columns.indexOf(column)
+      } else {
+        columns.push([item])
+        item.colIndex = columns.length - 1
+      }
+    }
+    const totalCols = Math.max(1, columns.length)
+    for (const column of columns) {
+      const sorted = [...column].sort((a, b) => a.start - b.start)
+      for (let index = 0; index < sorted.length - 1; index += 1) {
+        sorted[index].nextStart = sorted[index + 1].start
+      }
+    }
+    for (const item of group) {
+      item.totalCols = totalCols
+      placed.push(item)
+    }
+  }
+
+  const ordered = [...placed].sort((a, b) => a.start - b.start || a.end - b.end)
+  for (const item of ordered) {
+    const nextBelow = ordered.find((other) => other !== item && other.start >= item.end)
+    if (!nextBelow) continue
+    item.nextStart =
+      item.nextStart == null ? nextBelow.start : Math.min(item.nextStart, nextBelow.start)
+  }
+
+  return placed.map((item) => {
+    const width = 100 / item.totalCols
+    const left = item.colIndex * width
+    const height = laidOutHeight(item.start, item.end, item.nextStart)
+    return {
+      ...item.block,
+      compact: height < 24,
+      layoutStyle: {
+        ...blockStyle(item.block, height),
+        left: `calc(${left}% + 1px)`,
+        width: `calc(${width}% - 2px)`,
+        right: 'auto',
+      },
+    }
+  })
 }
 
 async function saveExisting(current) {
@@ -731,20 +822,20 @@ watch(
               @drop.prevent="onDrop(day.iso, hour, $event)"
             />
             <div
-              v-for="block in blocks.filter((item) => item.dayIso === day.iso)"
+              v-for="block in layoutDay(day.iso).filter((item) => item.id !== 'draft')"
               :key="block.id"
               class="week-plan__block"
-              :class="{ 'is-selected': draft?.id === block.id }"
-              :style="blockStyle(shownBlock(block))"
+              :class="{ 'is-selected': draft?.id === block.id, 'is-compact': block.compact }"
+              :style="block.layoutStyle"
               role="button"
               tabindex="0"
-              :title="`Modifier « ${block.label} »`"
+              :title="`Modifier « ${block.label} » (${block.start}–${block.end})`"
               @click.stop="openBlock(block)"
               @keydown.enter.prevent="openBlock(block)"
             >
-              <strong>{{ shownBlock(block).label }}</strong>
-              <span>
-                {{ shownBlock(block).start }}–{{ shownBlock(block).end }}
+              <strong>{{ block.label }}</strong>
+              <span v-if="!block.compact">
+                {{ block.start }}–{{ block.end }}
                 <template v-if="implicationCount(block.id)">
                   · {{ implicationCount(block.id) }}
                   {{ implicationCount(block.id) > 1 ? 'liées' : 'liée' }}
@@ -752,12 +843,14 @@ watch(
               </span>
             </div>
             <div
-              v-if="draft?.dayIso === day.iso && !draft.id"
+              v-for="block in layoutDay(day.iso).filter((item) => item.id === 'draft')"
+              :key="`${day.iso}-draft`"
               class="week-plan__block week-plan__block--draft"
-              :style="blockStyle(draft)"
+              :class="{ 'is-compact': block.compact }"
+              :style="block.layoutStyle"
             >
-              <strong>{{ draft.label }}</strong>
-              <span>{{ draft.start }}–{{ draft.end }}</span>
+              <strong>{{ block.label }}</strong>
+              <span v-if="!block.compact">{{ block.start }}–{{ block.end }}</span>
             </div>
           </div>
         </div>
@@ -1172,7 +1265,8 @@ watch(
   right: 2px;
   z-index: 1;
   overflow: hidden;
-  padding: 0.15rem 0.3rem;
+  box-sizing: border-box;
+  padding: 0.05rem 0.3rem 0.04rem;
   border-radius: 8px;
   border: 1px solid var(--cat, #ad81be);
   border-left-width: 4px;
@@ -1185,8 +1279,20 @@ watch(
 }
 
 .week-plan__block.is-selected {
+  z-index: 2;
   outline: 2px solid var(--cat, #6d4d86);
   outline-offset: -2px;
+}
+
+.week-plan__block.is-compact {
+  display: flex;
+  align-items: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.week-plan__block.is-compact strong {
+  line-height: 1.1;
 }
 
 .week-plan__block strong,
