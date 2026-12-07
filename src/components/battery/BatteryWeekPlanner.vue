@@ -1,13 +1,18 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { supabase } from '../../lib/supabase.js'
-import { BATTERY_ENTRY_KINDS, BATTERY_SOURCE_TYPES } from '../../constants/battery/battery.js'
+import {
+  BATTERY_ENTRY_KINDS,
+  BATTERY_SOURCE_TYPES,
+} from '../../constants/battery/battery.js'
 import {
   addBatteryEntry,
   deleteBatteryEntry,
   listBatteryHistory,
   updateBatteryEntry,
 } from '../../services/battery/batteryDays.js'
+import { isHobbiesCategory } from '../../services/battery/batteryPlanToEdt.js'
+import { wouldCreateImplicationCycle } from '../../utils/battery/batteryImplications.js'
 import { ensureTimetableCategory } from '../../services/timetable/timetableEvents.js'
 import { deleteTimetableEvent } from '../../services/todo/todoTimetableLink.js'
 import { useTimetableCacheStore } from '../../stores/timetableCache.js'
@@ -40,6 +45,7 @@ const SUGGEST_LIMIT = 12
 const SEARCH_LIMIT = 16
 
 const search = ref('')
+const dragging = ref(false)
 const linkQuery = ref('')
 const confirmDelete = ref(false)
 const customCategoryName = ref('')
@@ -242,10 +248,16 @@ function shiftWeek(delta) {
 let draggingPayload = null
 
 function onDragStart(event, payload) {
+  dragging.value = true
   draggingPayload = payload
   event.dataTransfer.effectAllowed = 'copy'
   event.dataTransfer.setData('application/x-betterme-week-plan', JSON.stringify(payload))
   event.dataTransfer.setData('text/plain', payload.label)
+}
+
+function onDragEnd() {
+  dragging.value = false
+  draggingPayload = null
 }
 
 function readDropPayload(event) {
@@ -279,9 +291,62 @@ function placeDraft(dayIso, hour, payload) {
 
 function onDrop(dayIso, hour, event) {
   const payload = readDropPayload(event)
+  dragging.value = false
   draggingPayload = null
   if (!payload) return
   placeDraft(dayIso, hour, payload)
+}
+
+function onDropColumn(dayIso, event) {
+  const column = event.currentTarget
+  const rect = column?.getBoundingClientRect?.()
+  const y = rect ? event.clientY - rect.top : 0
+  const index = Math.min(hours.length - 1, Math.max(0, Math.floor(y / HOUR_PX)))
+  onDrop(dayIso, hours[index], event)
+}
+
+async function onDropHobby(dayIso, event) {
+  const payload = readDropPayload(event)
+  dragging.value = false
+  draggingPayload = null
+  if (!payload?.label || saving.value || !props.userId) return
+  if (!payloadIsHobby(payload)) {
+    errorMessage.value = 'Seuls les hobbies se planifient sans horaire. Pour le reste, dépose l’activité sur une heure.'
+    return
+  }
+  const already = hobbiesForDay(dayIso).some((entry) => {
+    if (payload.activityId) return entry.activity_id === payload.activityId
+    return String(entry.label || '').trim().toLowerCase() === payload.label.trim().toLowerCase()
+  })
+  if (already) {
+    errorMessage.value = `« ${payload.label} » est déjà prévu ce jour-là, sans horaire.`
+    return
+  }
+  const activity = payload.activityId
+    ? props.activities.find((item) => item.id === payload.activityId) || null
+    : null
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    /** @type {Record<string, unknown>} */
+    const body = {
+      label: payload.label,
+      cost: activity?.default_cost ?? 1,
+      kind: BATTERY_ENTRY_KINDS.PLANNED,
+      activity_id: activity?.id || null,
+      priority: activity?.priority,
+    }
+    if (!activity?.category_id) body.category_name = 'Hobbies'
+    await addBatteryEntry(supabase, props.userId, dayIso, body)
+    useTimetableCacheStore().$patch({ isValid: false })
+    emit('planned', `« ${payload.label} » ajouté le ${dayLabelOf(dayIso)}, sans horaire.`)
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de planifier ce hobby.'
+  } finally {
+    saving.value = false
+  }
 }
 
 async function loadUsage() {
@@ -331,10 +396,13 @@ async function loadWeek() {
           label: entry.label,
           activity_id: entry.activity_id || null,
           implied_by_entry_id: entry.implied_by_entry_id || null,
+          edtCategoryId: entry.edt_category_id || null,
+          sourceType: entry.source_type || null,
+          sourceId: entry.source_id || null,
           start,
           end,
         })
-        if (entry.implied_by_entry_id || !start || !end) continue
+        if (!start || !end) continue
         const activity = props.activities.find((item) => item.id === entry.activity_id)
         next.push({
           id: entry.id,
@@ -379,7 +447,46 @@ function shownBlock(block) {
 }
 
 function implicationCount(entryId) {
-  return plannedEntries.value.filter((entry) => entry.implied_by_entry_id === entryId).length
+  return plannedEntries.value.filter(
+    (entry) => entry.implied_by_entry_id === entryId && (!entry.start || !entry.end),
+  ).length
+}
+
+function categoryIsHobby(category) {
+  return isHobbiesCategory(category, props.categories)
+}
+
+function payloadIsHobby(payload) {
+  if (!payload) return false
+  if (payload.activityId) {
+    const activity = props.activities.find((item) => item.id === payload.activityId)
+    return categoryIsHobby(categoryOf(activity?.category_id))
+  }
+  return isHobbiesCategory({ name: payload.categoryName }, props.categories)
+}
+
+function isHobbyEntry(entry) {
+  const activity = entry.activity_id
+    ? props.activities.find((item) => item.id === entry.activity_id)
+    : null
+  if (categoryIsHobby(categoryOf(activity?.category_id))) return true
+  return categoryIsHobby(categoryOf(entry.edtCategoryId))
+}
+
+function hobbyColor(entry) {
+  const activity = props.activities.find((item) => item.id === entry.activity_id)
+  return categoryOf(activity?.category_id)?.color || categoryOf(entry.edtCategoryId)?.color || ''
+}
+
+function hobbiesForDay(dayIso) {
+  return plannedEntries.value.filter(
+    (entry) =>
+      entry.dayIso === dayIso &&
+      !entry.implied_by_entry_id &&
+      !entry.start &&
+      !entry.end &&
+      isHobbyEntry(entry),
+  )
 }
 
 function openBlock(block) {
@@ -566,14 +673,30 @@ async function addImplication(activity) {
   saving.value = true
   errorMessage.value = ''
   try {
-    await addBatteryEntry(supabase, props.userId, parent.dayIso, {
-      label,
-      cost: chosen?.default_cost ?? 1,
-      kind: BATTERY_ENTRY_KINDS.PLANNED,
-      activity_id: chosen?.id || null,
-      priority: chosen?.priority,
-      implied_by_entry_id: parent.id,
+    const existing = plannedEntries.value.find((entry) => {
+      if (entry.dayIso !== parent.dayIso || entry.id === parent.id) return false
+      if (!entry.start || !entry.end || entry.implied_by_entry_id) return false
+      if (chosen?.id) return entry.activity_id === chosen.id
+      return String(entry.label || '').trim().toLowerCase() === label.toLowerCase()
     })
+    if (existing) {
+      if (wouldCreateImplicationCycle(plannedEntries.value, parent.id, existing.id)) {
+        errorMessage.value = 'Liaison impossible (cycle).'
+        return
+      }
+      await updateBatteryEntry(supabase, props.userId, existing.id, {
+        implied_by_entry_id: parent.id,
+      })
+    } else {
+      await addBatteryEntry(supabase, props.userId, parent.dayIso, {
+        label,
+        cost: chosen?.default_cost ?? 1,
+        kind: BATTERY_ENTRY_KINDS.PLANNED,
+        activity_id: chosen?.id || null,
+        priority: chosen?.priority,
+        implied_by_entry_id: parent.id,
+      })
+    }
     linkQuery.value = ''
     await loadWeek()
   } catch (err) {
@@ -586,14 +709,43 @@ async function addImplication(activity) {
 
 async function removeImplication(entryId) {
   if (!entryId || !props.userId || saving.value) return
+  const child = plannedEntries.value.find((entry) => entry.id === entryId)
   saving.value = true
   errorMessage.value = ''
   try {
-    await deleteBatteryEntry(supabase, props.userId, entryId)
+    if (child?.start && child?.end) {
+      await updateBatteryEntry(supabase, props.userId, entryId, { implied_by_entry_id: null })
+    } else if (child?.sourceType === BATTERY_SOURCE_TYPES.TIMETABLE && child?.sourceId) {
+      await deleteTimetableEvent(supabase, props.userId, child.sourceId)
+      useTimetableCacheStore().$patch({ isValid: false })
+    } else {
+      await deleteBatteryEntry(supabase, props.userId, entryId)
+    }
     await loadWeek()
   } catch (err) {
     console.error(err)
     errorMessage.value = err?.message || 'Impossible de retirer cette implication.'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeHobby(entry) {
+  if (!entry?.id || !props.userId || saving.value) return
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    if (entry.sourceType === BATTERY_SOURCE_TYPES.TIMETABLE && entry.sourceId) {
+      await deleteTimetableEvent(supabase, props.userId, entry.sourceId)
+    } else {
+      await deleteBatteryEntry(supabase, props.userId, entry.id)
+    }
+    useTimetableCacheStore().$patch({ isValid: false })
+    emit('planned', `« ${entry.label} » retiré de la semaine.`)
+    await loadWeek()
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err?.message || 'Impossible de retirer ce hobby.'
   } finally {
     saving.value = false
   }
@@ -725,7 +877,7 @@ watch(
         <div>
           <h2 id="week-plan-title" class="week-plan__title">Planifier ma semaine</h2>
           <p class="week-plan__sub">
-            Glisse une activité sur un jour et une heure. Clique un créneau pour le modifier, le supprimer ou y lier des activités.
+            Glisse une activité sur un jour et une heure, même si le créneau est déjà pris. Les hobbies se déposent sous le jour, sans horaire.
           </p>
         </div>
         <button type="button" class="week-plan__close" aria-label="Fermer" @click="emit('close')">×</button>
@@ -758,6 +910,7 @@ watch(
           draggable="true"
           :title="activity.name"
           @dragstart="onDragStart($event, { label: activity.name, activityId: activity.id })"
+          @dragend="onDragEnd"
         >
           {{ activity.name }}
         </button>
@@ -772,6 +925,7 @@ watch(
           :style="paintVars(customCategoryColor)"
           draggable="true"
           @dragstart="onDragStart($event, { label: searchQuery, activityId: null, categoryName: customCategoryName })"
+          @dragend="onDragEnd"
         >
           Glisser « {{ searchQuery }} »
         </button>
@@ -797,10 +951,36 @@ watch(
       <p v-if="errorMessage && !draft" class="week-plan__error" role="alert">{{ errorMessage }}</p>
 
       <div class="week-plan__grid-scroll">
-        <div class="week-plan__grid">
+        <div class="week-plan__grid" :class="{ 'is-dragging': dragging }">
           <div class="week-plan__corner" />
           <div v-for="day in weekDays" :key="day.iso" class="week-plan__day-head">
             {{ day.label }}
+          </div>
+          <div class="week-plan__hobby-label">Hobbies</div>
+          <div
+            v-for="day in weekDays"
+            :key="`hobby-${day.iso}`"
+            class="week-plan__hobby"
+            @dragover.prevent
+            @drop.prevent="onDropHobby(day.iso, $event)"
+          >
+            <span
+              v-for="hobby in hobbiesForDay(day.iso)"
+              :key="hobby.id"
+              class="week-plan__hobby-chip"
+              :style="paintVars(hobbyColor(hobby))"
+            >
+              <span>{{ hobby.label }}</span>
+              <button
+                type="button"
+                :disabled="saving"
+                :aria-label="`Retirer ${hobby.label}`"
+                @click="removeHobby(hobby)"
+              >
+                ×
+              </button>
+            </span>
+            <span v-if="!hobbiesForDay(day.iso).length" class="week-plan__hobby-hint">Sans horaire</span>
           </div>
           <div class="week-plan__hours">
             <div v-for="hour in hours" :key="hour" class="week-plan__hour" :style="{ height: `${HOUR_PX}px` }">
@@ -812,14 +992,14 @@ watch(
             :key="`col-${day.iso}`"
             class="week-plan__col"
             :style="{ height: `${gridHeight}px` }"
+            @dragover.prevent
+            @drop.prevent="onDropColumn(day.iso, $event)"
           >
             <div
               v-for="hour in hours"
               :key="`${day.iso}-${hour}`"
               class="week-plan__slot"
               :style="{ height: `${HOUR_PX}px` }"
-              @dragover.prevent
-              @drop.prevent="onDrop(day.iso, hour, $event)"
             />
             <div
               v-for="block in layoutDay(day.iso).filter((item) => item.id !== 'draft')"
@@ -830,6 +1010,7 @@ watch(
               role="button"
               tabindex="0"
               :title="`Modifier « ${block.label} » (${block.start}–${block.end})`"
+              @dragover.prevent
               @click.stop="openBlock(block)"
               @keydown.enter.prevent="openBlock(block)"
             >
@@ -930,14 +1111,19 @@ watch(
 
           <div v-if="draft.id" class="plan-pop__group">
             <label for="plan-pop-link">Implications</label>
-            <p class="plan-pop__hint">Liées à cette activité, sans horaire.</p>
+            <p class="plan-pop__hint">
+              Sans horaire, l’activité reste seulement ici. Si elle a déjà un créneau, elle reste affichée sur la semaine.
+            </p>
             <ul v-if="draftChildren.length" class="plan-pop__links">
               <li v-for="child in draftChildren" :key="child.id">
-                <span>{{ child.label }}</span>
+                <span>
+                  {{ child.label }}
+                  <template v-if="child.start && child.end"> · {{ child.start }}–{{ child.end }}</template>
+                </span>
                 <button
                   type="button"
                   :disabled="saving"
-                  :aria-label="`Retirer ${child.label}`"
+                  :aria-label="child.start && child.end ? `Détacher ${child.label}` : `Retirer ${child.label}`"
                   @click="removeImplication(child.id)"
                 >
                   ×
@@ -1213,7 +1399,7 @@ watch(
 
 .week-plan__grid {
   display: grid;
-  grid-template-columns: 2.7rem repeat(7, minmax(0, 1fr));
+  grid-template-columns: 3.5rem repeat(7, minmax(0, 1fr));
   width: 100%;
   min-width: 0;
 }
@@ -1222,7 +1408,7 @@ watch(
 .week-plan__day-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 4;
   background: #fbf8fd;
   border-bottom: 1px solid rgba(213, 181, 234, 0.45);
   padding: 0.45rem 0.15rem;
@@ -1233,6 +1419,86 @@ watch(
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.week-plan__hobby-label,
+.week-plan__hobby {
+  position: sticky;
+  top: 2.05rem;
+  z-index: 3;
+  background: #f7f2fb;
+  border-bottom: 1px solid rgba(213, 181, 234, 0.45);
+}
+
+.week-plan__hobby-label {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  overflow: hidden;
+  padding: 0.25rem 0.25rem 0.25rem 0.1rem;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 1.1;
+  color: #8a6aa3;
+  text-align: right;
+}
+
+.week-plan__hobby {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0.2rem;
+  min-height: 2.15rem;
+  max-height: 4.6rem;
+  overflow: auto;
+  padding: 0.25rem;
+}
+
+.week-plan__grid.is-dragging .week-plan__hobby {
+  background: rgba(173, 129, 190, 0.16);
+  outline: 1px dashed rgba(173, 129, 190, 0.7);
+  outline-offset: -2px;
+}
+
+.week-plan__hobby-hint {
+  align-self: center;
+  color: #b7a8c4;
+  font-size: 0.68rem;
+}
+
+.week-plan__hobby-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 0.15rem;
+  border: 1px solid var(--cat, #ad81be);
+  border-left-width: 3px;
+  background: var(--cat-bg, rgba(173, 129, 190, 0.2));
+  color: var(--cat-ink, #4a2f5c);
+  border-radius: 999px;
+  padding: 0.05rem 0.15rem 0.05rem 0.4rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.week-plan__hobby-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.week-plan__hobby-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+  padding: 0.1rem 0.25rem;
+}
+
+.week-plan__grid.is-dragging .week-plan__block {
+  pointer-events: none;
 }
 
 .week-plan__hour {
@@ -1611,7 +1877,9 @@ watch(
   }
 
   .week-plan__corner,
-  .week-plan__day-head {
+  .week-plan__day-head,
+  .week-plan__hobby-label,
+  .week-plan__hobby {
     background: #2c2438;
   }
 
@@ -1627,6 +1895,7 @@ watch(
   }
 
   .week-plan__chip,
+  .week-plan__hobby-chip,
   .week-plan__block {
     color: var(--cat-ink-dark, #f4eef8);
   }

@@ -117,6 +117,9 @@ export function createDefaultAuteurWorld() {
       global: /** @type {string[]} */ ([]),
       byNote: /** @type {Record<string, string[]>} */ ({}),
     },
+    tenseIgnores: {
+      byNote: /** @type {Record<string, string[]>} */ ({}),
+    },
     styleExtras: {
       adverbExceptions: /** @type {string[]} */ ([]),
       fillers: /** @type {string[]} */ ([]),
@@ -155,6 +158,12 @@ export function mergeAuteurWorld(raw) {
       byNote:
         src.ignoreWords?.byNote && typeof src.ignoreWords.byNote === 'object'
           ? src.ignoreWords.byNote
+          : {},
+    },
+    tenseIgnores: {
+      byNote:
+        src.tenseIgnores?.byNote && typeof src.tenseIgnores.byNote === 'object'
+          ? src.tenseIgnores.byNote
           : {},
     },
     styleExtras: {

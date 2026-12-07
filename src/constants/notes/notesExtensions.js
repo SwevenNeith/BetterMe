@@ -120,9 +120,9 @@ export const NOTES_EXTENSIONS = [
     id: AUTEUR_EXTENSION_ID,
     name: 'Auteur',
     description:
-      'Suite d’écriture : répétitions, style, synonymes, personnages, frise, intrigues et plan.',
+      'Suite d’écriture : concordance des temps, et arbre des personnages au niveau du coffre.',
     details:
-      'Extension parent désactivée par défaut. Active-la puis choisis les modules (⚙).\n\nSur une note : répétitions, style, synonymes.\nAu niveau du coffre (icône livre) : arbre & relations, frise, intrigues, plan.\n\nTu peux exclure dossiers/notes par module (ex. Templates hors style).',
+      'Extension parent désactivée par défaut. Active-la puis choisis les modules (⚙).\n\nSur une note : concordance des temps.\nAu niveau du coffre (icône livre) : arbre et relations.\n\nLe nombre de mots, de phrases et le temps de lecture s’affichent sous le titre de la note.',
     defaultEnabled: false,
     hasSettings: true,
   },

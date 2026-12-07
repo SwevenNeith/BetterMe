@@ -9,7 +9,7 @@ import {
 import { AUTEUR_RELATION_COLORS, createDefaultAuteurWorld } from '../../constants/notes/auteurWorld.js'
 import { detectRepetitions, sortRepetitionFindings } from '../../utils/notes/auteurRepetitions.js'
 import { analyzeStyle } from '../../utils/notes/auteurStyle.js'
-import { lookupSynonyms, preserveCase } from '../../utils/notes/auteurSynonyms.js'
+import { analyzeTenseConcordance, preserveTenseCase } from '../../utils/notes/auteurTenses.js'
 import {
   buildGenealogyTree,
   buildRelationGraph,
@@ -55,11 +55,10 @@ const emit = defineEmits([
   'update:world',
   'jump-to',
   'replace-word',
-  'open-synonyms',
   'create-character-note',
 ])
 
-const activeTab = ref('repetitions')
+const activeTab = ref('tenses')
 
 const modulePool = computed(() =>
   props.variant === 'world' ? AUTEUR_WORLD_MODULES : AUTEUR_NOTE_MODULES,
@@ -147,20 +146,32 @@ const styleResult = computed(() => {
   })
 })
 
-const synonymQuery = ref('')
-const synonymResult = ref(null)
+const tenseIgnoredKeys = computed(() => {
+  const list =
+    props.noteId && props.auteurWorld?.tenseIgnores?.byNote?.[props.noteId]
+      ? props.auteurWorld.tenseIgnores.byNote[props.noteId]
+      : []
+  return new Set(list)
+})
 
-function runSynonymLookup(word) {
-  const q = String(word || synonymQuery.value || '').trim()
-  if (!q) return
-  synonymQuery.value = q
-  synonymResult.value = lookupSynonyms(q)
-}
+const tenseResult = computed(() => {
+  if (!props.enabledModules?.tenses) return null
+  const raw = analyzeTenseConcordance(props.content || '')
+  const ignored = tenseIgnoredKeys.value
+  const mismatches = raw.mismatches.filter((item) => !ignored.has(item.key))
+  return {
+    ...raw,
+    mismatches,
+    ignoredCount: raw.mismatches.length - mismatches.length,
+  }
+})
 
-function applySynonym(syn) {
-  const original = synonymResult.value?.query || synonymQuery.value
-  emit('replace-word', { from: original, to: preserveCase(original, syn) })
-}
+const tenseLabel = computed(() => {
+  const dominant = tenseResult.value?.dominant
+  if (dominant === 'past') return 'passé'
+  if (dominant === 'present') return 'présent'
+  return ''
+})
 
 const treeFocus = ref(null)
 const relationDate = ref('')
@@ -261,7 +272,8 @@ function uid(prefix) {
 }
 
 function patchWorld(mutator) {
-  const next = structuredClone(props.auteurWorld)
+  // structuredClone lève une erreur sur un proxy Vue, et le clic n’aboutit pas.
+  const next = JSON.parse(JSON.stringify(props.auteurWorld ?? {}))
   mutator(next)
   emit('update:world', next)
 }
@@ -335,8 +347,38 @@ function ignoreWord(word, forever = false) {
   })
 }
 
-function jumpToOffset(start) {
-  emit('jump-to', { start })
+function jumpToOffset(start, end) {
+  emit('jump-to', { start, end })
+}
+
+function ignoreTenseHit(item) {
+  if (!item?.key || !props.noteId) return
+  patchWorld((w) => {
+    if (!w.tenseIgnores) w.tenseIgnores = { byNote: {} }
+    if (!Array.isArray(w.tenseIgnores.byNote[props.noteId])) {
+      w.tenseIgnores.byNote[props.noteId] = []
+    }
+    const list = w.tenseIgnores.byNote[props.noteId]
+    if (!list.includes(item.key)) list.push(item.key)
+  })
+}
+
+function clearTenseIgnores() {
+  if (!props.noteId) return
+  patchWorld((w) => {
+    if (!w.tenseIgnores) w.tenseIgnores = { byNote: {} }
+    w.tenseIgnores.byNote[props.noteId] = []
+  })
+}
+
+function applyTenseSuggestion(item) {
+  if (!item?.suggestion) return
+  emit('replace-word', {
+    from: item.word,
+    to: preserveTenseCase(item.word, item.suggestion),
+    start: item.start,
+    end: item.end,
+  })
 }
 
 function addEvent() {
@@ -467,112 +509,52 @@ watch(
       </nav>
 
       <div class="auteur-ws__body">
-      <!-- Répétitions -->
-      <section v-if="activeTab === 'repetitions' && repetitionResult" class="auteur-ws__section">
-        <div class="auteur-ws__toolbar">
-          <span class="auteur-ws__meta">{{ repetitionList.length }} mot(s) répétés</span>
-        </div>
-        <ul class="auteur-ws__list">
-          <li v-for="item in repetitionList" :key="item.key" class="auteur-ws__card">
-            <div class="auteur-ws__card-head">
-              <button type="button" class="auteur-ws__link" @click="jumpToOffset(item.occurrences[0]?.start)">
-                <span class="sev" :class="`sev--${item.severity}`" />
-                <strong>{{ item.label }}</strong>
-                <span>×{{ item.count }} · Δ{{ item.minDistance }}</span>
-              </button>
-              <div class="auteur-ws__card-actions">
-                <button type="button" @click="runSynonymLookup(item.label); activeTab = 'synonyms'">
-                  Synonymes
+      <!-- Concordance des temps -->
+      <section v-if="activeTab === 'tenses' && tenseResult" class="auteur-ws__section">
+        <p v-if="!tenseResult.dominant" class="auteur-ws__empty">
+          <template v-if="tenseResult.presentCount + tenseResult.pastCount < 3">
+            Pas assez de verbes repérés
+            ({{ tenseResult.presentCount + tenseResult.pastCount }}).
+          </template>
+          <template v-else>
+            Présent et passé se valent ({{ tenseResult.presentCount }} présent ·
+            {{ tenseResult.pastCount }} passé) : pas de correction proposée.
+          </template>
+        </p>
+        <template v-else>
+          <p class="auteur-ws__meta">
+            Le texte est surtout au {{ tenseLabel }}
+            · {{ tenseResult.pastCount }} passé · {{ tenseResult.presentCount }} présent
+          </p>
+          <p v-if="!tenseResult.mismatches.length" class="auteur-ws__hint">
+            Les verbes repérés suivent déjà ce temps.
+          </p>
+          <ul v-else class="auteur-ws__list">
+            <li v-for="(item, index) in tenseResult.mismatches" :key="`${item.start}-${index}`" class="auteur-ws__card">
+              <div class="auteur-ws__card-head">
+                <button type="button" class="auteur-ws__link" @click="jumpToOffset(item.start, item.end)">
+                  <span class="tense-mark">{{ item.word }}</span>
+                  <span>{{ item.tense === 'past' ? 'passé' : 'présent' }}</span>
                 </button>
-                <button type="button" @click="ignoreWord(item.label, false)">Ignorer (note)</button>
-                <button type="button" @click="ignoreWord(item.label, true)">Toujours</button>
+                <div class="auteur-ws__card-actions">
+                  <button v-if="item.suggestion" type="button" @click="applyTenseSuggestion(item)">
+                    {{ preserveTenseCase(item.word, item.suggestion) }}
+                  </button>
+                  <button type="button" @click="ignoreTenseHit(item)">Ignorer</button>
+                </div>
               </div>
-            </div>
-          </li>
-        </ul>
-        <div v-if="repetitionResult.anaphora?.length" class="auteur-ws__sub">
-          <h3>Anaphores</h3>
-          <p v-for="(a, i) in repetitionResult.anaphora" :key="i">
-            « {{ a.word }} » ×{{ a.count }}
+            </li>
+          </ul>
+          <p v-if="tenseResult.ignoredCount" class="auteur-ws__hint">
+            {{ tenseResult.ignoredCount }}
+            {{ tenseResult.ignoredCount > 1 ? 'passages ignorés' : 'passage ignoré' }}
+            dans cette note.
+            <button type="button" class="auteur-ws__text-btn" @click="clearTenseIgnores">Réafficher</button>
           </p>
-        </div>
-        <div v-if="repetitionResult.phrases?.length" class="auteur-ws__sub">
-          <h3>Expressions</h3>
-          <p v-for="p in repetitionResult.phrases.slice(0, 8)" :key="p.phrase">
-            {{ p.phrase }} ×{{ p.count }}
+          <p class="auteur-ws__hint">
+            L’imparfait et le passé simple comptent comme du passé. Clique un verbe pour le voir dans le texte. Les répliques (guillemets ou tiret) ne sont pas relevées.
+            Ignorer retire ce passage de la liste, par exemple une parole au présent.
           </p>
-        </div>
-      </section>
-
-      <!-- Style -->
-      <section v-else-if="activeTab === 'style' && styleResult" class="auteur-ws__section">
-        <p class="auteur-ws__meta">
-          {{ styleResult.wordCount }} mots · {{ styleResult.sentenceCount }} phrases · ~
-          {{ styleResult.readingMinutes }} min
-          <span v-if="selection"> · sélection</span>
-        </p>
-        <div class="auteur-ws__kpis">
-          <div><span>Moy. phrase</span><strong>{{ styleResult.avgSentenceLength }}</strong></div>
-          <div><span>Max</span><strong>{{ styleResult.maxSentenceLength }}</strong></div>
-          <div><span>Adverbes</span><strong>{{ styleResult.adverbs.length }}</strong></div>
-          <div><span>Passif ?</span><strong>{{ styleResult.passive.length }}</strong></div>
-        </div>
-        <div class="auteur-ws__rhythm" aria-hidden="true">
-          <span
-            v-for="(len, i) in styleResult.sentenceLengths"
-            :key="i"
-            class="auteur-ws__bar"
-            :style="{ height: `${Math.min(100, len * 2)}%` }"
-            :title="`${len} mots`"
-          />
-        </div>
-        <ul class="auteur-ws__alerts">
-          <li v-for="a in styleResult.alerts" :key="a.id" :class="`alert--${a.severity}`">
-            {{ a.message }}
-          </li>
-        </ul>
-        <div v-if="auteurPrefs.style?.showVocab" class="auteur-ws__sub">
-          <h3>Mots fréquents</h3>
-          <p>{{ styleResult.topWords.map((w) => `${w.word} (${w.count})`).join(' · ') || '—' }}</p>
-          <p v-if="styleResult.readability != null">Lisibilité ≈ {{ styleResult.readability }}/100</p>
-          <p v-if="auteurPrefs.style?.showDialogueShare">
-            Dialogue ≈ {{ Math.round(styleResult.dialogueShare * 100) }} %
-          </p>
-        </div>
-        <p class="auteur-ws__hint">
-          Le « passif possible » est une suggestion heuristique (être + participe), pas une certitude.
-        </p>
-      </section>
-
-      <!-- Synonymes -->
-      <section v-else-if="activeTab === 'synonyms'" class="auteur-ws__section">
-        <form class="auteur-ws__syn-form" @submit.prevent="runSynonymLookup()">
-          <input v-model="synonymQuery" type="text" placeholder="Mot à chercher…" />
-          <button type="submit">Chercher</button>
-        </form>
-        <p v-if="synonymResult?.notice" class="auteur-ws__hint">{{ synonymResult.notice }}</p>
-        <p v-if="synonymResult && !synonymResult.found" class="auteur-ws__empty">
-          Pas d’entrée pour « {{ synonymResult.lemma }} » dans le thésaurus embarqué.
-        </p>
-        <template v-if="synonymResult?.found">
-          <p v-if="synonymResult.definition"><em>{{ synonymResult.definition }}</em></p>
-          <div v-for="(sense, i) in synonymResult.senses" :key="i" class="auteur-ws__sub">
-            <h3>{{ sense.gloss }}</h3>
-            <div class="auteur-ws__chips">
-              <button
-                v-for="syn in sense.synonyms"
-                :key="syn"
-                type="button"
-                @click="applySynonym(syn)"
-              >
-                {{ syn }}
-              </button>
-            </div>
-          </div>
-          <div v-if="synonymResult.antonyms?.length" class="auteur-ws__sub">
-            <h3>Antonymes</h3>
-            <p>{{ synonymResult.antonyms.join(', ') }}</p>
-          </div>
         </template>
       </section>
 
@@ -695,114 +677,6 @@ watch(
             Vert alliés · rouge ennemis · rose amours · gris famille. Pointillés = relation terminée.
           </p>
         </div>
-      </section>
-
-      <!-- Frise -->
-      <section v-else-if="activeTab === 'timeline'" class="auteur-ws__section">
-        <div class="auteur-ws__form-row">
-          <input v-model="newEventTitle" type="text" placeholder="Nouvel événement…" />
-          <button type="button" @click="addEvent">Ajouter</button>
-        </div>
-        <ul v-if="timelineIssues.length" class="auteur-ws__alerts">
-          <li v-for="issue in timelineIssues" :key="issue.id" :class="`alert--${issue.severity === 'error' ? 'warn' : 'info'}`">
-            {{ issue.message }}
-          </li>
-        </ul>
-        <ol class="auteur-ws__timeline">
-          <li v-for="item in timelineItems" :key="item.id">
-            <time>{{ item.start || '—' }}</time>
-            <div>
-              <strong>{{ item.title }}</strong>
-              <span v-if="item.place"> · {{ item.place }}</span>
-              <span v-if="item.ages" class="auteur-ws__meta">
-                · âges
-                {{
-                  Object.entries(item.ages)
-                    .map(([id, age]) => {
-                      const c = auteurWorld.characters.find((x) => x.id === id)
-                      return `${c?.name || id} ${age}a`
-                    })
-                    .join(', ')
-                }}
-              </span>
-            </div>
-          </li>
-        </ol>
-        <p v-if="!timelineItems.length" class="auteur-ws__empty">
-          Ajoute des personnages (naissances/décès) ou des événements.
-        </p>
-      </section>
-
-      <!-- Intrigues -->
-      <section v-else-if="activeTab === 'plots'" class="auteur-ws__section">
-        <div v-if="plotSummary" class="auteur-ws__kpis">
-          <div><span>Ouverts</span><strong>{{ plotSummary.open }}</strong></div>
-          <div><span>En cours</span><strong>{{ plotSummary.active }}</strong></div>
-          <div><span>Résolus</span><strong>{{ plotSummary.resolved }}</strong></div>
-          <div><span>Volontaires</span><strong>{{ plotSummary['intentionally-open'] }}</strong></div>
-        </div>
-        <div class="auteur-ws__form-row">
-          <input v-model="newPlotTitle" type="text" placeholder="Nouveau fil…" />
-          <button type="button" @click="addPlot">Ajouter</button>
-        </div>
-        <ul v-if="plotIssues.length" class="auteur-ws__alerts">
-          <li v-for="issue in plotIssues" :key="issue.id" class="alert--info">{{ issue.message }}</li>
-        </ul>
-        <div v-if="plotGrid" class="auteur-ws__grid-wrap">
-          <table class="auteur-ws__grid">
-            <thead>
-              <tr>
-                <th>Fil</th>
-                <th v-for="s in plotGrid.scenes" :key="s.id">{{ s.title }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in plotGrid.rows" :key="row.plot.id">
-                <th>{{ row.plot.title }}</th>
-                <td v-for="(cell, i) in row.cells" :key="i">
-                  <span v-if="cell" class="beat" :class="`beat--${cell}`">{{ cell[0] }}</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="auteur-ws__hint">O = ouverture, A = avance, R = résolution (à lier via les jalons du monde).</p>
-      </section>
-
-      <!-- Structure -->
-      <section v-else-if="activeTab === 'structure' && structureProgress" class="auteur-ws__section">
-        <label>
-          Modèle
-          <select
-            :value="auteurWorld.structure?.modelId || 'three-acts'"
-            @change="setStructureModel($event.target.value)"
-          >
-            <option v-for="m in AUTEUR_STRUCTURE_MODELS" :key="m.id" :value="m.id">{{ m.name }}</option>
-          </select>
-        </label>
-        <p class="auteur-ws__meta">
-          {{ structureProgress.totalWords }} mots · objectif
-          {{ auteurWorld.structure?.wordGoal || 80000 }} ·
-          {{ structureProgress.sceneCount }} scènes
-        </p>
-        <div class="auteur-ws__form-row">
-          <input v-model="newSceneTitle" type="text" placeholder="Nouvelle scène (note liée)…" />
-          <button type="button" @click="addScene">Ajouter</button>
-        </div>
-        <ul class="auteur-ws__list">
-          <li v-for="block in structureProgress.byStep" :key="block.step.id" class="auteur-ws__card">
-            <strong>{{ block.step.name }}</strong>
-            <span>
-              {{ block.pctActual }} % (cible {{ block.pctTarget }} %)
-              <em v-if="Math.abs(block.delta) >= 8"> · écart {{ block.delta > 0 ? '+' : '' }}{{ block.delta }}</em>
-            </span>
-            <p class="auteur-ws__hint">{{ block.step.blurb }}</p>
-            <p v-for="q in block.step.questions || []" :key="q" class="auteur-ws__hint">→ {{ q }}</p>
-            <ul>
-              <li v-for="s in block.scenes" :key="s.id">{{ s.title }} ({{ s.wordCount || 0 }} mots)</li>
-            </ul>
-          </li>
-        </ul>
       </section>
       </div>
     </div>
@@ -1058,6 +932,18 @@ watch(
   color: var(--notes-vault-main-text, #3b2a4a);
   font-size: 0.85rem;
 }
+.auteur-ws__text-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin-left: 0.35rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--notes-vault-color, #ad81be);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .sev {
   width: 8px;
   height: 8px;
@@ -1072,6 +958,12 @@ watch(
 }
 .sev--low {
   background: #82c91e;
+}
+.tense-mark {
+  color: inherit;
+  text-decoration: underline wavy #3b82c4;
+  text-underline-offset: 3px;
+  font-weight: 750;
 }
 .auteur-ws__card-actions {
   display: flex;

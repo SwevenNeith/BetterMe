@@ -2,7 +2,7 @@
  * Suite « Auteur » — modules (sous-extensions) et préférences.
  */
 
-/** @typedef {'repetitions'|'genealogy'|'timeline'|'style'|'synonyms'|'plots'|'structure'} AuteurModuleId */
+/** @typedef {'tenses'|'genealogy'} AuteurModuleId */
 /** @typedef {'note'|'world'} AuteurModuleScope */
 
 /**
@@ -18,32 +18,12 @@
  */
 export const AUTEUR_MODULES = [
   {
-    id: 'repetitions',
-    name: 'Détecteur de répétitions',
-    shortName: 'Répétitions',
-    description: 'Signale les mots trop proches dans le texte.',
+    id: 'tenses',
+    name: 'Concordance des temps',
+    shortName: 'Temps',
+    description: 'Repère les verbes qui ne suivent pas le temps dominant du texte.',
     details:
-      'Souligne les répétitions selon la portée choisie (phrase, paragraphe, fenêtre de mots).\n\nIgnore les mots-outils, les noms propres et les personnages des fiches. Propose synonymes et exceptions (dialogues, anaphores).',
-    defaultEnabled: false,
-    scope: 'note',
-  },
-  {
-    id: 'style',
-    name: 'Analyse du style',
-    shortName: 'Style',
-    description: 'Indicateurs d’écriture sans jugement (seuils réglables).',
-    details:
-      'Longueur des phrases, rythme, adverbes en -ment, passif possible, mots de remplissage.\n\nFonctionne sur la note ou une sélection.',
-    defaultEnabled: false,
-    scope: 'note',
-  },
-  {
-    id: 'synonyms',
-    name: 'Dictionnaire de synonymes',
-    shortName: 'Synonymes',
-    description: 'Synonymes hors-ligne à partir d’un mot sélectionné.',
-    details:
-      'Fenêtre locale (thésaurus embarqué). Remplacement en un clic en conservant la majuscule.\n\nSe relie au détecteur de répétitions. Les formes conjuguées partent de la forme de base.',
+      'Si la majorité du texte est au passé, les verbes au présent sont soulignés. Si la majorité est au présent, ce sont les passés qui sont signalés.\n\nLa suggestion (imparfait ou présent) se remplace en un clic. C’est une aide, pas une correction certaine.',
     defaultEnabled: false,
     scope: 'note',
   },
@@ -54,36 +34,6 @@ export const AUTEUR_MODULES = [
     description: 'Arbre généalogique et graphe de relations depuis les fiches.',
     details:
       'Deux vues : arbre (générations, unions, adoptions) et graphe (alliés, ennemis, amours…).\n\nAccessible au niveau du coffre (pas lié à une note). Détecte les incohérences d’âge / de parenté.',
-    defaultEnabled: false,
-    scope: 'world',
-  },
-  {
-    id: 'timeline',
-    name: 'Frise chronologique',
-    shortName: 'Frise',
-    description: 'Place événements, naissances et décès sur une ligne de temps.',
-    details:
-      'Calendrier personnalisable, couloirs par personnage ou arc.\n\nVue coffre : vérifie présence avant naissance, doubles lieux, dépendances.',
-    defaultEnabled: false,
-    scope: 'world',
-  },
-  {
-    id: 'plots',
-    name: 'Suivi des intrigues',
-    shortName: 'Intrigues',
-    description: 'Fils narratifs, jalons et alertes de promesses oubliées.',
-    details:
-      'Tableau par statut, grille fil × scènes.\n\nVue coffre ; dépend du plan pour l’ordre des scènes.',
-    defaultEnabled: false,
-    scope: 'world',
-  },
-  {
-    id: 'structure',
-    name: 'Plan et structure',
-    shortName: 'Plan',
-    description: 'Modèles d’histoire, scènes et avancement.',
-    details:
-      'Trois actes, voyage du héros, schéma quinaire…\n\nVue coffre : structure, scènes rattachées, objectifs de mots.',
     defaultEnabled: false,
     scope: 'world',
   },

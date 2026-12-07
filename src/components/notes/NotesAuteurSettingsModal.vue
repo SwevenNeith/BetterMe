@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import {
   AUTEUR_MODULES,
   AUTEUR_NOTE_MODULES,
-  AUTEUR_REPETITION_SCOPES,
   AUTEUR_WORLD_MODULES,
   createDefaultAuteurPrefs,
   createEmptyAuteurExclusion,
@@ -23,10 +22,9 @@ const emit = defineEmits(['close', 'save'])
 
 const draft = ref(createDefaultAuteurPrefs())
 const moduleToggles = ref({})
-const exclusionModule = ref('style')
+const exclusionModule = ref('tenses')
 const errorMessage = ref('')
 
-const scopes = AUTEUR_REPETITION_SCOPES
 const noteModules = AUTEUR_NOTE_MODULES
 const worldModules = AUTEUR_WORLD_MODULES
 
@@ -52,7 +50,7 @@ watch(
       ]),
     )
     const firstOn =
-      AUTEUR_MODULES.find((m) => moduleToggles.value[m.id])?.id || 'style'
+      AUTEUR_MODULES.find((m) => moduleToggles.value[m.id])?.id || 'tenses'
     exclusionModule.value = firstOn
     errorMessage.value = ''
   },
@@ -205,48 +203,6 @@ function onSave() {
               <p v-if="!noteOptions.length" class="auteur-settings__hint">Aucune note.</p>
             </div>
           </div>
-        </section>
-
-        <section v-if="moduleToggles.repetitions" class="auteur-settings__block">
-          <h3>Répétitions</h3>
-          <label>
-            Portée
-            <select v-model="draft.repetitions.scope">
-              <option v-for="s in scopes" :key="s.id" :value="s.id">{{ s.label }}</option>
-            </select>
-          </label>
-          <label v-if="draft.repetitions.scope === 'window'">
-            Fenêtre (mots)
-            <input v-model.number="draft.repetitions.windowSize" type="number" min="5" max="500" />
-          </label>
-          <label class="auteur-settings__check">
-            <input v-model="draft.repetitions.ignoreDialogues" type="checkbox" />
-            Ignorer les dialogues
-          </label>
-          <label class="auteur-settings__check">
-            <input v-model="draft.repetitions.detectAnaphora" type="checkbox" />
-            Repérer les anaphores en début de phrase
-          </label>
-          <label class="auteur-settings__check">
-            <input v-model="draft.repetitions.detectPhrases" type="checkbox" />
-            Expressions de 2–3 mots
-          </label>
-        </section>
-
-        <section v-if="moduleToggles.style" class="auteur-settings__block">
-          <h3>Style — seuils</h3>
-          <label>
-            Phrase longue (≥ mots)
-            <input v-model.number="draft.style.longSentenceWords" type="number" min="15" max="120" />
-          </label>
-          <label>
-            Adverbes / 100 mots
-            <input v-model.number="draft.style.adverbDensityPer100" type="number" min="1" max="20" step="0.5" />
-          </label>
-          <label>
-            Remplissage / 100 mots
-            <input v-model.number="draft.style.fillerDensityPer100" type="number" min="1" max="20" step="0.5" />
-          </label>
         </section>
 
         <p v-if="errorMessage" class="auteur-settings__error">{{ errorMessage }}</p>

@@ -90,6 +90,7 @@ import {
   mergeAuteurPrefs,
 } from '../constants/notes/auteurModules.js'
 import { createDefaultAuteurWorld, mergeAuteurWorld } from '../constants/notes/auteurWorld.js'
+import { noteReadingStats } from '../utils/notes/auteurText.js'
 import { resolveSessionUser } from '../utils/auth/sessionUser.js'
 import {
   createDefaultNotesGraphFilters,
@@ -197,6 +198,7 @@ const selectedNoteId = ref(null)
 const selectedNote = ref(null)
 const draftTitle = ref('')
 const draftContent = ref('')
+const noteReading = computed(() => noteReadingStats(draftContent.value))
 const draftFolderId = ref(null)
 const draftStatus = ref('')
 const viewMode = ref('edit') // edit | preview
@@ -553,43 +555,51 @@ async function onAuteurWorldUpdate(nextWorld) {
   }
 }
 
-function onAuteurJumpTo({ start }) {
-  const editor = editorEl.value
-  if (!editor || start == null) return
+let auteurLocateTimer = 0
+
+function onAuteurJumpTo({ start, end }) {
+  if (start == null) return
   viewMode.value = 'edit'
   nextTick(() => {
-    editor.focus()
-    editor.setSelectionRange(start, start)
-    const lineHeight = 22
-    const before = editor.value.slice(0, start)
-    const line = before.split('\n').length
-    editor.scrollTop = Math.max(0, (line - 4) * lineHeight)
+    const from = Number(start)
+    const to = Number.isFinite(Number(end)) ? Number(end) : from
+    focusEditorAtRange(from, to)
+    const editor = editorEl.value
+    if (!editor) return
+    editor.classList.add('notes-page__editor--locate')
+    window.clearTimeout(auteurLocateTimer)
+    auteurLocateTimer = window.setTimeout(() => {
+      editor.classList.remove('notes-page__editor--locate')
+    }, 1800)
   })
 }
 
-function onAuteurReplaceWord({ from, to }) {
+function onAuteurReplaceWord({ from, to, start: at, end: toEnd }) {
   const editor = editorEl.value
   if (!editor || !from || to == null) return
   const value = editor.value
   const start = editor.selectionStart
   const end = editor.selectionEnd
   let next = value
-  if (start !== end && value.slice(start, end) === from) {
+  let caret = 0
+  if (Number.isFinite(at) && Number.isFinite(toEnd) && value.slice(at, toEnd) === from) {
+    next = value.slice(0, at) + to + value.slice(toEnd)
+    caret = at
+  } else if (start !== end && value.slice(start, end) === from) {
     next = value.slice(0, start) + to + value.slice(end)
-    draftContent.value = next
-    nextTick(() => {
-      editor.setSelectionRange(start, start + to.length)
-    })
+    caret = start
   } else {
     const idx = value.indexOf(from)
     if (idx < 0) return
     next = value.slice(0, idx) + to + value.slice(idx + from.length)
-    draftContent.value = next
-    nextTick(() => {
-      editor.setSelectionRange(idx, idx + to.length)
-    })
+    caret = idx
   }
+  draftContent.value = next
   viewMode.value = 'edit'
+  nextTick(() => {
+    editor.focus()
+    editor.setSelectionRange(caret, caret + to.length)
+  })
 }
 
 function captureEditorSelection() {
@@ -3785,6 +3795,13 @@ watch(draftFolderId, (value) => {
             placeholder="Titre de la note"
             @blur="flushSave"
           />
+          <p class="notes-page__reading">
+            {{ noteReading.wordCount }}
+            {{ noteReading.wordCount > 1 ? 'mots' : 'mot' }}
+            · {{ noteReading.sentenceCount }}
+            {{ noteReading.sentenceCount > 1 ? 'phrases' : 'phrase' }}
+            · ~{{ noteReading.readingMinutes }} min de lecture
+          </p>
           <div class="notes-page__editor-toolbar">
             <label class="notes-page__folder-label">
               Dossier
@@ -3891,7 +3908,7 @@ watch(draftFolderId, (value) => {
               v-model="draftContent"
               class="notes-page__editor"
               lang="fr"
-              spellcheck="false"
+              spellcheck="true"
               autocomplete="off"
               autocorrect="off"
               autocapitalize="off"
@@ -4794,8 +4811,15 @@ watch(draftFolderId, (value) => {
   font-size: 1.25rem;
   font-weight: 700;
   color: #3b2a4a;
-  margin-bottom: 0.45rem;
+  margin-bottom: 0.2rem;
   outline: none;
+}
+
+.notes-page__reading {
+  margin: 0 0 0.55rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  color: #8a6aa3;
 }
 
 .notes-page__editor-toolbar {
@@ -4996,6 +5020,11 @@ watch(draftFolderId, (value) => {
   color: #2f243a;
   background: #fff;
   outline: none;
+}
+
+.notes-page__editor--locate::selection {
+  background: #f0b429;
+  color: #2a1a12;
 }
 
 .notes-page__preview {
@@ -5482,6 +5511,10 @@ watch(draftFolderId, (value) => {
 
   .notes-page:not(.notes-page--in-vault) .notes-page__title-input {
     color: #f0e8f8;
+  }
+
+  .notes-page:not(.notes-page--in-vault) .notes-page__reading {
+    color: #d5b5ea;
   }
 
   .notes-page:not(.notes-page--in-vault) .notes-page__search,

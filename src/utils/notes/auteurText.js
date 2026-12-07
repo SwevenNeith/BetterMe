@@ -150,3 +150,15 @@ export function sliceWithContext(text, start, end, radius = 40) {
     after: text.slice(end, e),
   }
 }
+
+/**
+ * Mots, phrases et temps de lecture (environ 200 mots / minute).
+ * @param {string} text
+ */
+export function noteReadingStats(text) {
+  const source = stripMarkdownLight(text || '')
+  const wordCount = tokenizeWords(source).length
+  const sentenceCount = splitSentences(source).length
+  const readingMinutes = wordCount === 0 ? 0 : Math.max(1, Math.round(wordCount / 200))
+  return { wordCount, sentenceCount, readingMinutes }
+}
