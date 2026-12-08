@@ -329,7 +329,7 @@ onUnmounted(() => {
   min-height: 100vh;
   width: 100%;
   background-color: #f9f6fd;
-  overflow-x: hidden;
+  overflow-x: clip;
   position: relative;
 }
 

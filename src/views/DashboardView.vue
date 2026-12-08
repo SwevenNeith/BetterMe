@@ -735,8 +735,8 @@ const onCancelEmotionalCheckin = () => {
   padding: 1.5rem 1.25rem 3rem;
   box-sizing: border-box;
   min-height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
+  overflow-y: visible;
   gap: 2rem;
 }
 
@@ -945,7 +945,7 @@ const onCancelEmotionalCheckin = () => {
 /* Mobile responsive carousel */
 @media (max-width: 768px) {
   .dashboard-wrapper {
-    overflow-x: hidden;
+    overflow-x: clip;
     padding: 1rem 0.75rem;
     gap: 1.25rem;
   }

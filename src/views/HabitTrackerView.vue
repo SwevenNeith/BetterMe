@@ -847,8 +847,8 @@ onUnmounted(() => {
   padding: 1.5rem 1.25rem 3rem;
   box-sizing: border-box;
   min-height: 100%;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
+  overflow-y: visible;
   gap: 1.25rem;
 }
 

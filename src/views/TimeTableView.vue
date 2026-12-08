@@ -3339,12 +3339,9 @@ const getPositionedEventsForDay = (dayIdx) => {
   flex-direction: column;
   padding: 0 2rem 2.5rem;
   background-color: #f9f6fd;
-  height: 100vh;
-  height: 100dvh;
-  max-height: 100vh;
-  max-height: 100dvh;
-  overflow-x: hidden;
-  overflow-y: auto;
+  min-height: 100%;
+  overflow-x: clip;
+  overflow-y: visible;
   box-sizing: border-box;
 }
 

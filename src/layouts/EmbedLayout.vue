@@ -23,7 +23,7 @@ import { RouterView } from 'vue-router'
   display: flex;
   flex-direction: column;
   background-color: #f9f6fd;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 @media (prefers-color-scheme: dark) {

@@ -861,7 +861,7 @@ watch(bookId, () => {
   margin: 0;
   padding: 1.5rem 1.25rem 3rem;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .reading-book-page__header {

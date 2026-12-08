@@ -1559,7 +1559,7 @@ onBeforeUnmount(() => {
   padding: 1.5rem 1.25rem 3rem;
   box-sizing: border-box;
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .pdc-header {
