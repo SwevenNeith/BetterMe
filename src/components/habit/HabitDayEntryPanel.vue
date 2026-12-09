@@ -145,11 +145,13 @@ function getSavedDetailsHtml() {
   return selectedDayLog.value?.details ?? ''
 }
 
-async function loadReadingContext() {
+async function loadReadingContext({ quiet = false } = {}) {
   if (!props.userId || !props.habit?.id) return
 
-  readingContextLoading.value = true
-  readingContextError.value = ''
+  if (!quiet) {
+    readingContextLoading.value = true
+    readingContextError.value = ''
+  }
 
   try {
     const [books, aliases, rows] = await Promise.all([
@@ -166,20 +168,23 @@ async function loadReadingContext() {
 
     readingBooks.value = books
     readingBookAliases.value = aliases
-    readingHistoryLogs.value = mergeLogsRows(rows, { ...logsByDate.value })
+    const fromServer = mergeLogsRows(rows)
+    readingHistoryLogs.value = { ...fromServer, ...logsByDate.value }
   } catch (err) {
     console.error(err)
     readingContextError.value = err.message || 'Impossible de charger les livres.'
-    readingBooks.value = []
-    readingBookAliases.value = []
-    readingHistoryLogs.value = { ...logsByDate.value }
+    if (!quiet) {
+      readingBooks.value = []
+      readingBookAliases.value = []
+      readingHistoryLogs.value = { ...logsByDate.value }
+    }
   } finally {
     readingContextLoading.value = false
   }
 }
 
 async function onReadingBooksUpdated() {
-  await loadReadingContext()
+  await loadReadingContext({ quiet: true })
 }
 
 async function openDetailsEditor() {
@@ -247,14 +252,16 @@ async function persistDetailsRow(details, valeurOverride = null) {
     payload,
   )
 
+  const stored = { ...row, date_jour: normalizeDateISO(row.date_jour) }
   logsByDate.value = {
     ...logsByDate.value,
-    [selectedDate.value]: { ...row, date_jour: normalizeDateISO(row.date_jour) },
+    [selectedDate.value]: stored,
   }
   readingHistoryLogs.value = {
     ...readingHistoryLogs.value,
-    [selectedDate.value]: logsByDate.value[selectedDate.value],
+    [selectedDate.value]: stored,
   }
+  rememberHistoryLog(selectedDate.value, stored)
 
   if (valeurOverride != null && !isBoolean.value) {
     inputValue.value = Math.max(0, Number(valeurOverride))
@@ -284,7 +291,11 @@ async function saveDetails() {
 }
 
 async function saveReadingDetails(payload) {
-  if (!props.userId || !props.habit?.id) return
+  const finish = (ok) => payload.onSettled?.(ok)
+  if (!props.userId || !props.habit?.id) {
+    finish(false)
+    return
+  }
 
   detailsSaving.value = true
   detailsError.value = ''
@@ -301,9 +312,11 @@ async function saveReadingDetails(payload) {
     setTimeout(() => {
       saveMessage.value = ''
     }, 2000)
+    finish(true)
   } catch (err) {
     console.error(err)
     detailsError.value = err.message || 'Impossible d’enregistrer la lecture.'
+    finish(false)
   } finally {
     detailsSaving.value = false
   }
@@ -320,6 +333,19 @@ function syncInputFromLog() {
     return
   }
   inputValue.value = Math.max(0, Number(log.valeur ?? 0))
+}
+
+function rememberHistoryLog(dateIso, row) {
+  const year = Number(String(dateIso).slice(0, 4))
+  if (!Number.isFinite(year)) return
+  const cached = historyLogsCache.get(year)
+  if (cached) cached[dateIso] = row
+  if (historyYear.value !== year) return
+  if (!historyOpen.value && !historyLogsByDate.value[dateIso]) return
+  historyLogsByDate.value = {
+    ...historyLogsByDate.value,
+    [dateIso]: row,
+  }
 }
 
 function mergeLogsRows(rows, base = {}) {
@@ -384,7 +410,9 @@ async function persistValue() {
   saveMessage.value = ''
 
   try {
+    const existingDetails = logsByDate.value[selectedDate.value]?.details
     const payload = buildLogPayload(inputValue.value, props.habit.type_valeur)
+    if (existingDetails) payload.details = existingDetails
     const row = await upsertHabitLog(
       supabase,
       props.userId,
@@ -392,10 +420,13 @@ async function persistValue() {
       selectedDate.value,
       payload,
     )
+    const stored = { ...row, date_jour: normalizeDateISO(row.date_jour) }
+    if (!stored.details && existingDetails) stored.details = existingDetails
     logsByDate.value = {
       ...logsByDate.value,
-      [selectedDate.value]: { ...row, date_jour: normalizeDateISO(row.date_jour) },
+      [selectedDate.value]: stored,
     }
+    rememberHistoryLog(selectedDate.value, stored)
     inputValue.value = Math.max(0, Number(row.valeur ?? 0))
     saveMessage.value = 'Enregistré.'
     emit('saved', selectedDate.value)

@@ -77,11 +77,12 @@ const extraBooks = ref([])
 let syncingFromPanel = false
 let syncingFromValue = false
 let isApplyingSavedState = false
+let pendingSessionSave = false
 let autoSaveTimer = null
 
 const allBooks = computed(() => {
-  const map = new Map(props.books.map((book) => [book.id, book]))
-  for (const book of extraBooks.value) {
+  const map = new Map(extraBooks.value.map((book) => [book.id, book]))
+  for (const book of props.books) {
     map.set(book.id, book)
   }
   return [...map.values()]
@@ -113,6 +114,10 @@ const booksForSelect = computed(() => {
     }
   }
   for (const id of libraryPickedIds.value) {
+    const book = allBooks.value.find((item) => item.id === id)
+    if (book) map.set(id, book)
+  }
+  for (const id of Object.keys(bookSessions.value)) {
     const book = allBooks.value.find((item) => item.id === id)
     if (book) map.set(id, book)
   }
@@ -354,19 +359,36 @@ async function onModalSave({ endPage, pagesRead, updateBookPages = null }) {
   const book = modalBook.value
   const { page } = getBaselineForBook(book)
 
-  bookSessions.value = {
-    ...bookSessions.value,
-    [book.id]: {
-      startPage: page,
-      endPage: String(endPage),
-      pagesRead: String(pagesRead),
-    },
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer)
+    autoSaveTimer = null
   }
 
-  closeBookModal()
-  emitHabitValue()
+  pendingSessionSave = true
+  let saved
+  try {
+    bookSessions.value = {
+      ...bookSessions.value,
+      [book.id]: {
+        startPage: page,
+        endPage: String(endPage),
+        pagesRead: String(pagesRead),
+      },
+    }
+
+    closeBookModal()
+    emitHabitValue()
+
+    // La fiche passe en « Terminé » ensuite. Si on le fait avant, le rechargement
+    // des livres reconstruit le jour sans cette session (ou la colle sur un autre
+    // livre encore en cours) et l’historique perd les pages jusqu’à la fin.
+    saved = await persistAutoSave({ closeAfterSave: false, silent: false })
+  } finally {
+    pendingSessionSave = false
+  }
+  if (!saved) return
+
   await syncBookFicheAfterSession(book, endPage, { updateBookPages })
-  void persistAutoSave({ closeAfterSave: true })
 }
 
 function onModalRemove() {
@@ -388,7 +410,27 @@ function emitHabitValue() {
   })
 }
 
+function rememberUnmatchedReadingBook(entry) {
+  const title = String(entry?.title ?? '').trim()
+  if (!title || !entry.bookId) return null
+  const id = entry.bookId
+  if (allBooks.value.some((book) => book.id === id)) {
+    return allBooks.value.find((book) => book.id === id) ?? null
+  }
+  const placeholder = {
+    id,
+    title,
+    author: '',
+    collection: '',
+    coverUrl: '',
+  }
+  extraBooks.value = [...extraBooks.value.filter((book) => book.id !== id), placeholder]
+  return placeholder
+}
+
 function resetFromSavedDetails() {
+  if (pendingSessionSave) return
+
   isApplyingSavedState = true
   fieldError.value = ''
   const { readingEntries, freeHtml } = splitReadingDetails(props.savedDetailsHtml)
@@ -399,22 +441,28 @@ function resetFromSavedDetails() {
 
   for (const entry of readingEntries) {
     const matched = resolveBookFromEntry(entry)
-    if (!matched) continue
+    const book = matched ?? rememberUnmatchedReadingBook(entry)
+    if (!book) continue
 
-    sessions[matched.id] = {
+    sessions[book.id] = {
       startPage: entry.startPage,
       endPage: String(entry.endPage),
       pagesRead: String(entry.endPage - entry.startPage),
     }
-    if (!isBookInProgress(matched)) {
-      addLibraryBook(matched.id)
+    if (!isBookInProgress(book)) {
+      addLibraryBook(book.id)
     }
   }
 
   bookSessions.value = sessions
   syncLibraryPickedFromSessions()
 
-  if (!Object.keys(sessions).length && props.habitValue > 0 && booksForSelect.value.length === 1) {
+  if (
+    !readingEntries.length &&
+    !Object.keys(sessions).length &&
+    props.habitValue > 0 &&
+    booksForSelect.value.length === 1
+  ) {
     const book = booksForSelect.value[0]
     const { page } = getBaselineForBook(book)
     bookSessions.value = {
@@ -502,27 +550,33 @@ function buildValidPayload({ silent = false } = {}) {
 }
 
 function scheduleAutoSave(delayMs = 500) {
-  if (isApplyingSavedState || props.disabled || modalBookId.value) return
+  if (isApplyingSavedState || props.disabled || modalBookId.value || pendingSessionSave) return
   if (autoSaveTimer) clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = null
+    if (pendingSessionSave) return
     void persistAutoSave()
   }, delayMs)
 }
 
-function persistAutoSave({ closeAfterSave = false } = {}) {
-  if (isApplyingSavedState || props.disabled || modalBookId.value) return
+function persistAutoSave({ closeAfterSave = false, silent = true } = {}) {
+  if (isApplyingSavedState || props.disabled || modalBookId.value) {
+    return Promise.resolve(false)
+  }
 
-  const payload = buildValidPayload({ silent: true })
-  if (!payload) return
+  const payload = buildValidPayload({ silent })
+  if (!payload) return Promise.resolve(false)
 
-  emit('save', {
-    ...payload,
-    closeAfterSave,
-    detailsHtml: buildReadingDetailsHtml({
-      entries: payload.entries,
-      freeHtml: payload.freeHtml,
-    }),
+  return new Promise((resolve) => {
+    emit('save', {
+      ...payload,
+      closeAfterSave,
+      detailsHtml: buildReadingDetailsHtml({
+        entries: payload.entries,
+        freeHtml: payload.freeHtml,
+      }),
+      onSettled: (ok) => resolve(ok !== false),
+    })
   })
 }
 
