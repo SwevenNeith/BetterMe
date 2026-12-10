@@ -38,11 +38,39 @@ function buildStoragePath(userId, noteId, file) {
 }
 
 /**
- * @param {File|Blob|null|undefined} file
+ * Image enregistrée seule dans l’arborescence (pas collée dans un texte).
+ * @param {File|null|undefined} file
  */
+export function isJpegOrPngFile(file) {
+  const type = String(file?.type || '').toLowerCase()
+  if (type === 'image/jpeg' || type === 'image/png') return true
+  const name = String(file?.name || '').toLowerCase()
+  return /\.(jpe?g|png)$/.test(name)
+}
+
+/**
+ * Note dont le contenu est uniquement une image Markdown.
+ * @param {string|null|undefined} markdown
+ * @returns {{ alt: string, url: string }|null}
+ */
+export function parseStandaloneImageNote(markdown) {
+  const text = String(markdown ?? '').trim()
+  const match = text.match(/^!\[([^\]]*)]\(([^)\s]+)\)\s*$/)
+  if (!match) return null
+  return { alt: match[1], url: match[2] }
+}
+
+function contentTypeForFile(file) {
+  if (ALLOWED_MIME.has(file.type)) return file.type
+  const name = String(file?.name || '').toLowerCase()
+  if (name.endsWith('.png')) return 'image/png'
+  if (/\.jpe?g$/.test(name)) return 'image/jpeg'
+  return file?.type || ''
+}
+
 export function assertNoteImageFile(file) {
   if (!file) throw new Error('Aucune image à coller.')
-  if (!ALLOWED_MIME.has(file.type)) {
+  if (!ALLOWED_MIME.has(file.type) && !isJpegOrPngFile(file)) {
     throw new Error('Format non pris en charge. Utilise JPEG, PNG, WebP ou GIF.')
   }
   if (file.size > MAX_FILE_BYTES) {
@@ -54,44 +82,58 @@ export function assertNoteImageFile(file) {
  * @param {DataTransfer|null|undefined} dataTransfer
  * @returns {File[]}
  */
+function imageFileDedupeKey(file) {
+  const name = String(file?.name || '').trim().toLowerCase()
+  const generic = !name || /^(image|img|capture|screenshot|pasted-image)(\.\w+)?$/.test(name)
+  const identity = generic ? 'generic' : name
+  return `${identity}|${String(file?.type || '')}|${Number(file?.size || 0)}`
+}
+
+/**
+ * Une capture Windows est souvent présente à la fois dans files et dans items,
+ * avec un lastModified différent : on n’en garde qu’une.
+ * @param {File[]} files
+ */
+function dedupeImageFiles(files) {
+  /** @type {File[]} */
+  const unique = []
+  const seen = new Set()
+  for (const file of files) {
+    if (!file) continue
+    const key = imageFileDedupeKey(file)
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(file)
+  }
+  return unique
+}
+
 export function extractImageFilesFromDataTransfer(dataTransfer) {
   if (!dataTransfer) return []
 
   /** @type {File[]} */
-  const files = []
-  const seen = new Set()
-
-  const buildFileKey = (file) => {
-    if (!file) return ''
-    return [
-      String(file.name || ''),
-      String(file.type || ''),
-      Number(file.size || 0),
-      Number(file.lastModified || 0),
-    ].join('|')
-  }
-
-  const push = (file) => {
-    if (!file || !ALLOWED_MIME.has(file.type)) return
-    const key = buildFileKey(file)
-    if (!key || seen.has(key)) return
-    seen.add(key)
-    files.push(file)
-  }
-
+  const fromFiles = []
   if (dataTransfer.files?.length) {
-    for (const file of dataTransfer.files) push(file)
+    for (const file of dataTransfer.files) {
+      if (file && ALLOWED_MIME.has(file.type)) fromFiles.push(file)
+    }
   }
 
+  // Si files contient déjà les images, items répète la même capture.
+  if (fromFiles.length) return dedupeImageFiles(fromFiles)
+
+  /** @type {File[]} */
+  const fromItems = []
   const items = dataTransfer.items
   if (items) {
     for (const item of items) {
       if (item.kind !== 'file' || !String(item.type || '').startsWith('image/')) continue
-      push(item.getAsFile())
+      const file = item.getAsFile()
+      if (file && ALLOWED_MIME.has(file.type)) fromItems.push(file)
     }
   }
 
-  return files
+  return dedupeImageFiles(fromItems)
 }
 
 /**
@@ -119,7 +161,7 @@ export async function uploadNoteImage(supabase, userId, noteId, file) {
   const { error: uploadError } = await supabase.storage.from(BUCKET).upload(storagePath, file, {
     cacheControl: '31536000',
     upsert: false,
-    contentType: file.type,
+    contentType: contentTypeForFile(file),
   })
 
   if (uploadError) {

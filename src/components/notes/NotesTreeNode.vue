@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import { parseStandaloneImageNote } from '../../services/notes/noteImages.js'
 
 const NOTE_DND_MIME = 'application/x-betterme-note-id'
 
@@ -26,6 +27,7 @@ const emit = defineEmits([
   'move-note',
   'toggle-pin',
   'open-search-occurrence',
+  'import-images',
 ])
 
 const folderDropActive = ref(false)
@@ -40,9 +42,11 @@ function onNoteDragStart(event, noteId) {
 function onFolderDragOver(event) {
   if (!event?.dataTransfer) return
   const types = [...(event.dataTransfer.types || [])]
-  if (!types.includes(NOTE_DND_MIME) && !types.includes('text/plain')) return
+  const hasFiles = types.includes('Files')
+  const hasNote = types.includes(NOTE_DND_MIME) || types.includes('text/plain')
+  if (!hasFiles && !hasNote) return
   event.preventDefault()
-  event.dataTransfer.dropEffect = 'move'
+  event.dataTransfer.dropEffect = hasFiles && !types.includes(NOTE_DND_MIME) ? 'copy' : 'move'
   folderDropActive.value = true
 }
 
@@ -57,10 +61,20 @@ function onFolderDrop(event, folderId) {
   if (!event?.dataTransfer) return
   event.preventDefault()
   event.stopPropagation()
+  const types = [...(event.dataTransfer.types || [])]
+  if (types.includes('Files')) {
+    const files = [...(event.dataTransfer.files || [])]
+    if (files.length && folderId) emit('import-images', { folderId, files })
+    return
+  }
   const noteId =
     event.dataTransfer.getData(NOTE_DND_MIME) || event.dataTransfer.getData('text/plain')
   if (!noteId || !folderId) return
   emit('move-note', { noteId, folderId })
+}
+
+function isImageNote(node) {
+  return node?.type === 'note' && Boolean(parseStandaloneImageNote(node.content_md))
 }
 </script>
 
@@ -175,6 +189,7 @@ function onFolderDrop(event, folderId) {
           @move-note="$emit('move-note', $event)"
           @toggle-pin="$emit('toggle-pin', $event)"
           @open-search-occurrence="$emit('open-search-occurrence', $event)"
+          @import-images="$emit('import-images', $event)"
         />
       </div>
     </template>
@@ -199,6 +214,21 @@ function onFolderDrop(event, folderId) {
           >
             <span class="notes-tree-node__chevron notes-tree-node__chevron--spacer" />
             <svg
+              v-if="isImageNote(node)"
+              class="notes-tree-node__icon"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+            <svg
+              v-else
               class="notes-tree-node__icon"
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 24 24"

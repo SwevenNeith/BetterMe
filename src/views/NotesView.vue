@@ -19,6 +19,8 @@ import {
 } from '../services/notes/notes.js'
 import {
   extractImageFilesFromDataTransfer,
+  isJpegOrPngFile,
+  parseStandaloneImageNote,
   uploadNoteImage,
 } from '../services/notes/noteImages.js'
 import {
@@ -199,6 +201,7 @@ const selectedNote = ref(null)
 const draftTitle = ref('')
 const draftContent = ref('')
 const noteReading = computed(() => noteReadingStats(draftContent.value))
+const standaloneImage = computed(() => parseStandaloneImageNote(draftContent.value))
 const draftFolderId = ref(null)
 const draftStatus = ref('')
 const viewMode = ref('edit') // edit | preview
@@ -239,6 +242,9 @@ const spellcheckMenu = ref(null)
 let spellcheckMenuToken = 0
 const NOTE_DND_MIME = 'application/x-betterme-note-id'
 const treeRootDropActive = ref(false)
+const treeRootDropFiles = ref(false)
+const imageImporting = ref(false)
+const imageFileInput = ref(null)
 const contextMenuCanPaste = ref(false)
 const HIGHLIGHT_COLOR_PRESETS = [
   '#fff3a3',
@@ -1744,12 +1750,24 @@ function openPrompt(kind, { parentId = null, targetId = null, initial = '' } = {
   promptOpen.value = true
 }
 
-function closePrompt() {
-  if (promptSubmitting.value) return
+function closePrompt(force = false) {
+  if (!force && promptSubmitting.value) return
   promptOpen.value = false
   promptValue.value = ''
   promptError.value = ''
-  promptSubmitting.value = false
+  if (!force) promptSubmitting.value = false
+}
+
+function siblingFolderExists(name, parentId, ignoreId = null) {
+  const key = String(name ?? '').trim().toLowerCase()
+  const parent = parentId ?? null
+  const vault = activeVaultId.value ?? null
+  return folders.value.some((folder) => {
+    if (ignoreId && folder.id === ignoreId) return false
+    if ((folder.parent_id ?? null) !== parent) return false
+    if ((folder.vault_id ?? null) !== vault) return false
+    return folder.name.trim().toLowerCase() === key
+  })
 }
 
 const promptTitle = computed(() => {
@@ -1792,6 +1810,10 @@ async function submitPrompt() {
     }
 
     if (promptKind.value === 'folder') {
+      if (siblingFolderExists(value, promptParentId.value)) {
+        promptError.value = 'Un dossier porte déjà ce nom ici.'
+        return
+      }
       const folder = await withTimeout(
         createNoteFolder(supabase, userId.value, {
           name: value,
@@ -1817,12 +1839,15 @@ async function submitPrompt() {
         'Création trop longue. Réessaie.',
       )
       notes.value = [...notes.value, note]
-      promptSubmitting.value = false
-      setMutationInProgress(false)
-      closePrompt()
+      closePrompt(true)
       await selectNote(note.id)
       return
     } else if (promptKind.value === 'rename-folder' && promptTargetId.value) {
+      const current = folders.value.find((folder) => folder.id === promptTargetId.value)
+      if (siblingFolderExists(value, current?.parent_id ?? null, promptTargetId.value)) {
+        promptError.value = 'Un dossier porte déjà ce nom ici.'
+        return
+      }
       const folder = await withTimeout(
         updateNoteFolder(supabase, userId.value, promptTargetId.value, {
           name: value,
@@ -1846,7 +1871,7 @@ async function submitPrompt() {
       promptError.value = 'Action inconnue.'
       return
     }
-    closePrompt()
+    closePrompt(true)
   } catch (err) {
     console.error(err)
     promptError.value = err.message || 'Action impossible.'
@@ -2039,31 +2064,157 @@ async function toggleNotePinned(noteId) {
 function onTreeRootDragOver(event) {
   if (!event?.dataTransfer) return
   const types = [...(event.dataTransfer.types || [])]
-  if (!types.includes(NOTE_DND_MIME) && !types.includes('text/plain')) return
+  const hasFiles = types.includes('Files')
+  const hasNote = types.includes(NOTE_DND_MIME) || types.includes('text/plain')
+  if (!hasFiles && !hasNote) return
   // Laisser les dossiers gérer leur propre zone ; racine = zones vides uniquement
   if (event.target instanceof Element && event.target.closest('.notes-tree-node__row')) {
     treeRootDropActive.value = false
+    treeRootDropFiles.value = false
     return
   }
   event.preventDefault()
-  event.dataTransfer.dropEffect = 'move'
+  const fileDrop = hasFiles && !types.includes(NOTE_DND_MIME)
+  event.dataTransfer.dropEffect = fileDrop ? 'copy' : 'move'
   treeRootDropActive.value = true
+  treeRootDropFiles.value = fileDrop
 }
 
 function onTreeRootDragLeave(event) {
   const related = event.relatedTarget
   if (related instanceof Node && event.currentTarget?.contains?.(related)) return
   treeRootDropActive.value = false
+  treeRootDropFiles.value = false
 }
 
 function onTreeRootDrop(event) {
   treeRootDropActive.value = false
+  treeRootDropFiles.value = false
   if (!event?.dataTransfer) return
   event.preventDefault()
+  const types = [...(event.dataTransfer.types || [])]
+  if (types.includes('Files')) {
+    void importImageFiles([...(event.dataTransfer.files || [])], null)
+    return
+  }
   const noteId =
     event.dataTransfer.getData(NOTE_DND_MIME) || event.dataTransfer.getData('text/plain')
   if (!noteId) return
   void moveNoteToFolder(noteId, null)
+}
+
+function imageTitleFromFile(file) {
+  const raw = String(file?.name || '').replace(/\.[^.]+$/, '').trim()
+  const generic = !raw || /^(image|img|capture|screenshot|pasted-image)$/i.test(raw)
+  if (!generic) return raw
+  const stamp = new Date().toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  return `Capture ${stamp}`
+}
+
+function uniqueImageTitle(file, folderId) {
+  const base = imageTitleFromFile(file)
+  const parent = folderId ?? null
+  const vault = activeVaultId.value ?? null
+  const taken = new Set(
+    notes.value
+      .filter(
+        (note) =>
+          (note.folder_id ?? null) === parent && (note.vault_id ?? null) === vault,
+      )
+      .map((note) => note.title.trim().toLowerCase()),
+  )
+  if (!taken.has(base.toLowerCase())) return base
+  let index = 2
+  let candidate = `${base} (${index})`
+  while (taken.has(candidate.toLowerCase())) {
+    index += 1
+    candidate = `${base} (${index})`
+  }
+  return candidate
+}
+
+function openImageFilePicker() {
+  imageFileInput.value?.click()
+}
+
+function onImageFileInput(event) {
+  const input = event.target
+  const files = [...(input?.files || [])]
+  if (input) input.value = ''
+  const folderId = selectedNote.value?.folder_id ?? null
+  void importImageFiles(files, folderId)
+}
+
+function onTreeImportImages({ folderId, files }) {
+  void importImageFiles(files, folderId ?? null)
+}
+
+async function importImageFiles(fileList, folderId) {
+  if (!userId.value || imageImporting.value) return
+  const incoming = [...(fileList || [])]
+  const files = incoming.filter(isJpegOrPngFile)
+  if (!files.length) {
+    errorMessage.value = incoming.length
+      ? 'Seuls les fichiers JPG et PNG peuvent être enregistrés ici.'
+      : 'Choisis des images JPG ou PNG.'
+    return
+  }
+
+  imageImporting.value = true
+  errorMessage.value = ''
+  setMutationInProgress(true)
+  let lastId = null
+  const rejected = incoming.length - files.length
+
+  try {
+    for (const file of files) {
+      const title = uniqueImageTitle(file, folderId)
+      const created = await createNote(supabase, userId.value, {
+        title,
+        contentMd: '',
+        folderId,
+        vaultId: activeVaultId.value,
+      })
+      try {
+        const { markdown } = await uploadNoteImage(supabase, userId.value, created.id, file)
+        const updated = await updateNote(supabase, userId.value, created.id, {
+          contentMd: markdown,
+        })
+        notes.value = [...notes.value.filter((note) => note.id !== created.id), updated]
+        lastId = updated.id
+      } catch (uploadErr) {
+        notes.value = notes.value.filter((note) => note.id !== created.id)
+        try {
+          await deleteNote(supabase, userId.value, created.id, created)
+        } catch (cleanupErr) {
+          console.error(cleanupErr)
+        }
+        throw uploadErr
+      }
+    }
+
+    if (folderId) {
+      const next = new Set(expandedFolderIds.value)
+      next.add(folderId)
+      expandedFolderIds.value = next
+    }
+    if (lastId) await selectNote(lastId)
+    if (rejected > 0) {
+      errorMessage.value = `${rejected} fichier${rejected > 1 ? 's' : ''} ignoré${rejected > 1 ? 's' : ''} : seuls JPG et PNG sont acceptés.`
+    }
+  } catch (err) {
+    console.error(err)
+    errorMessage.value = err.message || 'Impossible d’enregistrer l’image.'
+  } finally {
+    imageImporting.value = false
+    setMutationInProgress(false)
+  }
 }
 
 function canFormatEditorSelection() {
@@ -3198,11 +3349,29 @@ function onEditorSelectOrKeyUp() {
   void nextTick(() => refreshWikiSuggest())
 }
 
-function onEditorPaste(event) {
-  const files = extractImageFilesFromDataTransfer(event.clipboardData)
+function clipboardImageFiles(data) {
+  return extractImageFilesFromDataTransfer(data).filter(isJpegOrPngFile)
+}
+
+function pasteTargetIsTextField(target) {
+  return target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
+}
+
+function onVaultImagePaste(event) {
+  const files = clipboardImageFiles(event.clipboardData)
   if (!files.length) return
+  if (pasteTargetIsTextField(event.target) && !(event.target instanceof Element && event.target.closest('.notes-page__editor'))) {
+    return
+  }
   event.preventDefault()
-  void insertPastedNoteImages(files)
+  const folderId = selectedNote.value?.folder_id ?? null
+  void importImageFiles(files, folderId)
+}
+
+function onEditorPaste(event) {
+  if (!clipboardImageFiles(event.clipboardData).length) return
+  // L’enregistrement est fait une seule fois par onVaultImagePaste.
+  event.preventDefault()
 }
 
 /**
@@ -3247,6 +3416,7 @@ onMounted(async () => {
     mobileNotesMql.addEventListener('change', syncMobileNotesLayout)
     window.addEventListener('pointerdown', onGlobalPointerDown, true)
     window.addEventListener('keydown', onGlobalKeyDown)
+    window.addEventListener('paste', onVaultImagePaste)
     window.addEventListener(TAB_HIDDEN_EVENT, onNotesTabHidden)
   }
   const user = await resolveSessionUser()
@@ -3262,6 +3432,7 @@ onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('pointerdown', onGlobalPointerDown, true)
     window.removeEventListener('keydown', onGlobalKeyDown)
+    window.removeEventListener('paste', onVaultImagePaste)
     window.removeEventListener(TAB_HIDDEN_EVENT, onNotesTabHidden)
   }
   if (unmountPreviewWidgets) {
@@ -3464,6 +3635,28 @@ watch(draftFolderId, (value) => {
               <line x1="9" y1="14" x2="15" y2="14" />
             </svg>
           </button>
+          <button
+            type="button"
+            class="notes-page__icon-btn"
+            title="Importer des images JPG ou PNG"
+            aria-label="Importer des images JPG ou PNG"
+            :disabled="imageImporting || !userId"
+            @click="openImageFilePicker"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+          </button>
+          <input
+            ref="imageFileInput"
+            type="file"
+            class="notes-page__file-input"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            multiple
+            @change="onImageFileInput"
+          />
           <button
             type="button"
             class="notes-page__icon-btn"
@@ -3692,7 +3885,7 @@ watch(draftFolderId, (value) => {
           @drop="onTreeRootDrop"
         >
           <p v-if="treeRootDropActive" class="notes-page__tree-drop-hint">
-            Déposer ici pour sortir du dossier
+            {{ treeRootDropFiles ? 'Déposer les images JPG ou PNG ici' : 'Déposer ici pour sortir du dossier' }}
           </p>
           <NotesTreeNode
             v-for="node in filteredTree"
@@ -3715,6 +3908,7 @@ watch(draftFolderId, (value) => {
             @move-note="onTreeMoveNote"
             @toggle-pin="toggleNotePinned"
             @open-search-occurrence="onTreeSearchOccurrence"
+            @import-images="onTreeImportImages"
           />
           <p v-if="!filteredTree.length" class="notes-page__tree-empty">
             {{ activeVault ? 'Ce coffre est vide.' : 'Aucun élément hors coffre.' }}
@@ -3795,7 +3989,7 @@ watch(draftFolderId, (value) => {
             placeholder="Titre de la note"
             @blur="flushSave"
           />
-          <p class="notes-page__reading">
+          <p v-if="!standaloneImage" class="notes-page__reading">
             {{ noteReading.wordCount }}
             {{ noteReading.wordCount > 1 ? 'mots' : 'mot' }}
             · {{ noteReading.sentenceCount }}
@@ -3841,6 +4035,7 @@ watch(draftFolderId, (value) => {
               </svg>
             </button>
             <button
+              v-if="!standaloneImage"
               type="button"
               class="notes-page__pin-btn"
               title="Exporter en PDF (même rendu que l’aperçu)"
@@ -3854,7 +4049,12 @@ watch(draftFolderId, (value) => {
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
             </button>
-            <div class="notes-page__mode-switch" role="group" aria-label="Mode d’affichage">
+            <div
+              v-if="!standaloneImage"
+              class="notes-page__mode-switch"
+              role="group"
+              aria-label="Mode d’affichage"
+            >
               <button
                 type="button"
                 class="notes-page__mode"
@@ -3873,7 +4073,7 @@ watch(draftFolderId, (value) => {
               </button>
             </div>
             <button
-              v-if="showAuteurNoteButton"
+              v-if="showAuteurNoteButton && !standaloneImage"
               type="button"
               class="notes-page__btn"
               :class="{ 'notes-page__btn--primary': auteurWorkspaceOpen }"
@@ -3882,7 +4082,13 @@ watch(draftFolderId, (value) => {
             >
               Auteur
             </button>
-            <button type="button" class="notes-page__btn" :disabled="isSaving || !dirty" @click="flushSave">
+            <button
+              v-if="!standaloneImage"
+              type="button"
+              class="notes-page__btn"
+              :disabled="isSaving || !dirty"
+              @click="flushSave"
+            >
               Enregistrer
             </button>
             <button type="button" class="notes-page__btn notes-page__btn--danger" @click="onDeleteNote(selectedNote.id)">
@@ -3902,8 +4108,14 @@ watch(draftFolderId, (value) => {
               'notes-page__panes--preview': effectiveViewMode === 'preview',
             }"
           >
+            <div v-if="standaloneImage" class="notes-page__image-stage">
+              <img
+                :src="standaloneImage.url"
+                :alt="standaloneImage.alt || draftTitle || 'Image'"
+              />
+            </div>
             <textarea
-              v-if="effectiveViewMode !== 'preview'"
+              v-else-if="effectiveViewMode !== 'preview'"
               ref="editorEl"
               v-model="draftContent"
               class="notes-page__editor"
@@ -3924,7 +4136,7 @@ watch(draftFolderId, (value) => {
               @contextmenu="onEditorContextMenu"
             />
             <div
-              v-if="effectiveViewMode !== 'edit'"
+              v-if="!standaloneImage && effectiveViewMode !== 'edit'"
               ref="previewEl"
               class="notes-page__preview markdown-body"
               @click="onPreviewClick"
@@ -4748,6 +4960,35 @@ watch(draftFolderId, (value) => {
   height: 1.15rem;
 }
 
+.notes-page__file-input {
+  display: none;
+}
+
+.notes-page__icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.notes-page__image-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(244, 240, 250, 0.65);
+}
+
+.notes-page__image-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(44, 62, 80, 0.12);
+}
+
 .notes-page__search {
   width: 100%;
   border: 1px solid #d5c4e6;
@@ -5472,6 +5713,10 @@ watch(draftFolderId, (value) => {
     background: #2a2438;
     border-color: rgba(173, 129, 190, 0.4);
     color: #e8dcf5;
+  }
+
+  .notes-page__image-stage {
+    background: rgba(26, 21, 36, 0.55);
   }
 
   .notes-page__sidebar-toggle:hover {
