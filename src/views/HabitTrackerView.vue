@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, onActivated, nextTick } f
 import { useRouter } from 'vue-router'
 import { supabase } from '../lib/supabase.js'
 import { getLocalTodayISO } from '../services/common/scheduledReminders.js'
-import { createHabit, updateHabit, deleteHabits, archiveHabits, unarchiveHabits, listHabits, listArchivedHabits, countArchivedHabits } from '../services/habit/habits.js'
+import { createHabit, updateHabit, deleteHabits, archiveHabits, unarchiveHabits, listHabits, listArchivedHabits, countArchivedHabits, reorderHabits } from '../services/habit/habits.js'
 import EmojiPickerField from '../components/common/EmojiPickerField.vue'
 import ColorPickerField from '../components/common/ColorPickerField.vue'
 import HabitTrackerGrid from '../components/habit/HabitTrackerGrid.vue'
@@ -45,6 +45,11 @@ const confirmDialog = ref(null)
 const isLoading = ref(false)
 const isSaving = ref(false)
 const loadError = ref('')
+const orderError = ref('')
+const draggingHabitId = ref(null)
+let suppressTabClick = false
+let habitDragSession = null
+let habitOrderWrite = Promise.resolve()
 const formError = ref('')
 const saveMessage = ref('')
 const trackerRefreshKey = ref(0)
@@ -338,6 +343,92 @@ async function loadArchivedHabitsList() {
   }
 }
 
+function moveHabitTo(dragId, overId) {
+  if (!overId || dragId === overId) return
+  const list = habits.value.slice()
+  const from = list.findIndex((habit) => habit.id === dragId)
+  const to = list.findIndex((habit) => habit.id === overId)
+  if (from < 0 || to < 0 || from === to) return
+  const [item] = list.splice(from, 1)
+  list.splice(to, 0, item)
+  habits.value = list
+}
+
+function clearHabitDragListeners() {
+  window.removeEventListener('pointermove', onTabPointerMove)
+  window.removeEventListener('pointerup', onTabPointerUp)
+  window.removeEventListener('pointercancel', onTabPointerUp)
+}
+
+function onTabPointerDown(event, habitId) {
+  if (habitDragSession) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  suppressTabClick = false
+  habitDragSession = {
+    id: habitId,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    moved: false,
+  }
+  window.addEventListener('pointermove', onTabPointerMove)
+  window.addEventListener('pointerup', onTabPointerUp)
+  window.addEventListener('pointercancel', onTabPointerUp)
+}
+
+function onTabPointerMove(event) {
+  const session = habitDragSession
+  if (!session || event.pointerId !== session.pointerId) return
+  if (!session.moved) {
+    const distance = Math.hypot(event.clientX - session.startX, event.clientY - session.startY)
+    if (distance < 8) return
+    session.moved = true
+    draggingHabitId.value = session.id
+  }
+  const under = document.elementFromPoint(event.clientX, event.clientY)
+  const overId = under?.closest?.('[data-habit-id]')?.getAttribute('data-habit-id')
+  if (overId) moveHabitTo(session.id, overId)
+}
+
+function onTabPointerUp(event) {
+  const session = habitDragSession
+  if (!session || (event && event.pointerId !== session.pointerId)) return
+  clearHabitDragListeners()
+  habitDragSession = null
+  draggingHabitId.value = null
+  if (!session.moved) return
+  suppressTabClick = true
+  persistHabitOrder()
+}
+
+function onTabClick(habitId) {
+  if (suppressTabClick) {
+    suppressTabClick = false
+    return
+  }
+  activeHabitId.value = habitId
+}
+
+function persistHabitOrder() {
+  if (!userId.value) return
+  const ids = habits.value.map((habit) => habit.id)
+  habitOrderWrite = habitOrderWrite
+    .catch(() => {})
+    .then(async () => {
+      orderError.value = ''
+      await reorderHabits(supabase, userId.value, ids)
+      habits.value = habits.value.map((habit) => {
+        const index = ids.indexOf(habit.id)
+        return index >= 0 ? { ...habit, position: index } : habit
+      })
+    })
+    .catch(async (err) => {
+      console.error(err)
+      orderError.value = err?.message || 'Impossible d’enregistrer l’ordre.'
+      await loadHabits()
+    })
+}
+
 async function loadHabits() {
   if (!userId.value) return
   const hadHabits = habits.value.length > 0
@@ -461,6 +552,7 @@ onActivated(async () => {
 onUnmounted(() => {
   mobileMediaQuery?.removeEventListener('change', updateCarouselLayout)
   window.removeEventListener('resize', updateCarouselLayout)
+  clearHabitDragListeners()
 })
 </script>
 
@@ -497,6 +589,8 @@ onUnmounted(() => {
 
         <p v-if="saveMessage" class="habits-feedback habits-feedback--ok">{{ saveMessage }}</p>
 
+        <p v-if="orderError" class="habits-feedback habits-feedback--error">{{ orderError }}</p>
+
         <nav
           v-if="!isLoading && !loadError && habits.length > 0"
           class="habits-tabs"
@@ -509,11 +603,17 @@ onUnmounted(() => {
             type="button"
             role="tab"
             class="habits-tab"
-            :class="{ 'habits-tab--active': activeHabitId === habit.id }"
+            :class="{
+              'habits-tab--active': activeHabitId === habit.id,
+              'habits-tab--dragging': draggingHabitId === habit.id,
+            }"
+            :data-habit-id="habit.id"
             :aria-selected="activeHabitId === habit.id"
             :aria-label="habit.nom"
+            title="Glisser pour changer l’ordre"
             :style="{ '--habit-color': habit.couleur }"
-            @click="activeHabitId = habit.id"
+            @pointerdown="onTabPointerDown($event, habit.id)"
+            @click="onTabClick(habit.id)"
           >
             <span
               class="habits-tab__swatch"
@@ -1090,7 +1190,9 @@ onUnmounted(() => {
   font-weight: 700;
   color: #6c757d;
   background: transparent;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   transition:
     background 0.2s ease,
     color 0.2s ease,
@@ -1101,6 +1203,11 @@ onUnmounted(() => {
 .habits-tab:hover {
   color: var(--habit-color, #ad81be);
   background: rgba(255, 255, 255, 0.45);
+}
+
+.habits-tab--dragging {
+  opacity: 0.55;
+  cursor: grabbing;
 }
 
 .habits-tab--active {
