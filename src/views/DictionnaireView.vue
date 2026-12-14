@@ -23,6 +23,7 @@ import {
   letterCounts,
   normalizeDictionaryLetter,
 } from '../utils/dictionnaire/dictionary.js'
+import DictionaryLanguageBoard from '../components/dictionnaire/DictionaryLanguageBoard.vue'
 
 const { pageTitle } = usePageDisplayLabel(APP_PAGE_IDS.DICTIONNAIRE, undefined, {
   setDocumentTitle: true,
@@ -63,6 +64,7 @@ const { clearDraft: clearDictDraft, restoreDraft: restoreDictDraft } = useFormDr
 })
 
 const selectedLetter = computed(() => normalizeDictionaryLetter(route.query.letter))
+const mode = computed(() => (route.query.onglet === 'langues' ? 'langues' : 'definitions'))
 
 const counts = computed(() => letterCounts(entries.value))
 
@@ -76,6 +78,9 @@ const indexKeys = computed(() => {
 })
 
 const subtitle = computed(() => {
+  if (mode.value === 'langues') {
+    return 'Le vocabulaire que tu apprends : mot, translittération, traduction.'
+  }
   const total = entries.value.length
   if (!total) return 'Ton répertoire de mots, classé de A à Z.'
   const letter = selectedLetter.value
@@ -90,6 +95,14 @@ function letterAria(letter) {
   const n = counts.value[letter] ?? 0
   const label = letter === '#' ? 'Autres' : letter
   return `${label}, ${n} mot${n > 1 ? 's' : ''}`
+}
+
+async function setMode(next) {
+  const query = { ...route.query }
+  if (next === 'langues') query.onglet = 'langues'
+  else delete query.onglet
+  if ((query.onglet || '') === (route.query.onglet || '')) return
+  await router.replace({ name: route.name, query })
 }
 
 async function selectLetter(letter) {
@@ -226,15 +239,39 @@ watch(userId, (id) => {
     <header class="dict-header">
       <h1 class="dict-title">{{ pageTitle }}</h1>
       <p class="dict-subtitle">{{ subtitle }}</p>
+      <div class="dict-modes" role="tablist" aria-label="Type de dictionnaire">
+        <button
+          type="button"
+          class="dict-modes__btn"
+          :class="{ 'is-on': mode === 'definitions' }"
+          role="tab"
+          :aria-selected="mode === 'definitions'"
+          @click="setMode('definitions')"
+        >
+          Définitions
+        </button>
+        <button
+          type="button"
+          class="dict-modes__btn"
+          :class="{ 'is-on': mode === 'langues' }"
+          role="tab"
+          :aria-selected="mode === 'langues'"
+          @click="setMode('langues')"
+        >
+          Langues
+        </button>
+      </div>
     </header>
 
-    <div class="dict-toolbar">
+    <DictionaryLanguageBoard v-if="mode === 'langues'" :user-id="userId || ''" />
+
+    <div v-if="mode === 'definitions'" class="dict-toolbar">
       <button type="button" class="dict-add-btn" :disabled="formOpen && !isEditMode" @click="openForm">
         Ajouter un mot
       </button>
     </div>
 
-    <form v-if="formOpen" ref="formCardRef" class="dict-form" @submit.prevent="submitForm">
+    <form v-if="mode === 'definitions' && formOpen" ref="formCardRef" class="dict-form" @submit.prevent="submitForm">
       <h2 class="dict-form__title">{{ isEditMode ? 'Modifier l’entrée' : 'Nouvelle entrée' }}</h2>
 
       <div class="dict-form__grid">
@@ -283,10 +320,10 @@ watch(userId, (id) => {
       </div>
     </form>
 
-    <p v-if="loadError" class="dict-error">{{ loadError }}</p>
-    <p v-else-if="isLoading" class="dict-status">Chargement…</p>
+    <p v-if="mode === 'definitions' && loadError" class="dict-error">{{ loadError }}</p>
+    <p v-else-if="mode === 'definitions' && isLoading" class="dict-status">Chargement…</p>
 
-    <section v-else class="dict-directory" aria-label="Répertoire alphabétique">
+    <section v-else-if="mode === 'definitions'" class="dict-directory" aria-label="Répertoire alphabétique">
       <div class="dict-sheet">
         <p v-if="!visibleEntries.length" class="dict-sheet__empty">
           Aucun mot pour cette lettre. Ajoute-en un, ou choisis une autre lettre.
@@ -331,7 +368,7 @@ watch(userId, (id) => {
     </section>
 
     <div
-      v-if="pendingDeleteEntry"
+      v-if="mode === 'definitions' && pendingDeleteEntry"
       class="dict-modal-overlay"
       role="dialog"
       aria-modal="true"
@@ -388,6 +425,30 @@ watch(userId, (id) => {
   margin: 0.5rem 0 0;
   color: #6c757d;
   font-size: 1rem;
+}
+
+.dict-modes {
+  display: flex;
+  justify-content: center;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+}
+
+.dict-modes__btn {
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(173, 129, 190, 0.4);
+  background: rgba(255, 255, 255, 0.75);
+  color: #6b4f7c;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.dict-modes__btn.is-on {
+  border-color: transparent;
+  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+  color: #fff;
 }
 
 .dict-toolbar {
@@ -797,6 +858,16 @@ watch(userId, (id) => {
 
   .dict-index__letter:hover:not(.dict-index__letter--active) {
     background: rgba(173, 129, 190, 0.28);
+  }
+
+  .dict-modes__btn {
+    background: rgba(28, 24, 38, 0.9);
+    color: #e8dcf5;
+  }
+
+  .dict-modes__btn.is-on {
+    background: linear-gradient(135deg, #d5b5ea, #ad81be);
+    color: #fff;
   }
 
   .dict-form__input,

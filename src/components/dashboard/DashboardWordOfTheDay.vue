@@ -11,7 +11,9 @@ import {
   mergePageVisibility,
   PAGE_VISIBILITY_UPDATED_EVENT,
 } from '../../services/settings/pageVisibility.js'
+import { getDictionaryLanguage } from '../../constants/dictionnaire/dictionaryLanguages.js'
 import { listDictionaryEntries } from '../../services/dictionnaire/dictionaryEntries.js'
+import { listDictionaryLanguageEntries } from '../../services/dictionnaire/dictionaryLanguageEntries.js'
 import { pickWordOfTheDay } from '../../utils/dashboard/dashboardWordOfTheDay.js'
 
 const props = defineProps({
@@ -27,6 +29,7 @@ const pageVisibility = ref(mergePageVisibility(null))
 const isLoading = ref(false)
 const loadError = ref('')
 const entry = ref(null)
+const languageEntry = ref(null)
 
 const isDictionaryPageVisible = computed(() =>
   isPageVisible(APP_PAGE_IDS.DICTIONNAIRE, pageVisibility.value),
@@ -45,24 +48,44 @@ async function loadPageVisibilityState() {
   }
 }
 
+function isMissingLanguageTable(err) {
+  return String(err?.message || '').includes('dictionary_language_entries')
+}
+
 async function loadWord() {
   if (!props.userId || !isDictionaryPageVisible.value) {
     entry.value = null
+    languageEntry.value = null
     return
   }
 
   isLoading.value = true
   loadError.value = ''
-  try {
-    const entries = await listDictionaryEntries(supabase, props.userId)
-    entry.value = pickWordOfTheDay(entries, props.userId)
-  } catch (err) {
-    console.error('dashboard word of the day:', err)
-    loadError.value = err.message || 'Impossible de charger le mot du jour.'
+  const [classicResult, languageResult] = await Promise.allSettled([
+    listDictionaryEntries(supabase, props.userId),
+    listDictionaryLanguageEntries(supabase, props.userId),
+  ])
+
+  if (classicResult.status === 'fulfilled') {
+    entry.value = pickWordOfTheDay(classicResult.value, props.userId, 'classic')
+  } else {
+    console.error('dashboard word of the day:', classicResult.reason)
     entry.value = null
-  } finally {
-    isLoading.value = false
   }
+
+  if (languageResult.status === 'fulfilled') {
+    languageEntry.value = pickWordOfTheDay(languageResult.value, props.userId, 'language')
+  } else if (isMissingLanguageTable(languageResult.reason)) {
+    languageEntry.value = null
+  } else {
+    console.error('dashboard language word of the day:', languageResult.reason)
+    languageEntry.value = null
+  }
+
+  if (!entry.value && !languageEntry.value && classicResult.status === 'rejected') {
+    loadError.value = classicResult.reason?.message || 'Impossible de charger le mot du jour.'
+  }
+  isLoading.value = false
 }
 
 async function reload() {
@@ -108,23 +131,46 @@ onUnmounted(() => {
     <p v-else-if="loadError" class="dashboard-wotd__error">{{ loadError }}</p>
 
     <p
-      v-else-if="!entry"
+      v-else-if="!entry && !languageEntry"
       class="dashboard-wotd__state dashboard-wotd__state--empty"
     >
-      Aucun mot dans ton répertoire pour l’instant.
+      Aucun mot dans tes dictionnaires pour l’instant.
     </p>
 
-    <div v-else class="dashboard-wotd__card">
-      <p class="dashboard-wotd__word">
-        {{ entry.word }}
-        <span
-          v-if="dictionaryWordTypeAbbr(entry.word_type)"
-          class="dashboard-wotd__type"
+    <div v-else class="dashboard-wotd__cards">
+      <div v-if="entry" class="dashboard-wotd__card">
+        <p class="dashboard-wotd__kicker">Définition</p>
+        <p class="dashboard-wotd__word">
+          {{ entry.word }}
+          <span
+            v-if="dictionaryWordTypeAbbr(entry.word_type)"
+            class="dashboard-wotd__type"
+          >
+            {{ dictionaryWordTypeAbbr(entry.word_type) }}
+          </span>
+        </p>
+        <p class="dashboard-wotd__definition">{{ entry.definition }}</p>
+      </div>
+
+      <div v-if="languageEntry" class="dashboard-wotd__card">
+        <RouterLink
+          :to="{ name: 'dictionnaire', query: { onglet: 'langues' } }"
+          class="dashboard-wotd__kicker"
         >
-          {{ dictionaryWordTypeAbbr(entry.word_type) }}
-        </span>
-      </p>
-      <p class="dashboard-wotd__definition">{{ entry.definition }}</p>
+          {{ getDictionaryLanguage(languageEntry.language_code)?.label || 'Langue' }}
+        </RouterLink>
+        <p
+          class="dashboard-wotd__word"
+          :lang="getDictionaryLanguage(languageEntry.language_code)?.locale"
+          :dir="getDictionaryLanguage(languageEntry.language_code)?.dir || 'ltr'"
+        >
+          {{ languageEntry.word }}
+        </p>
+        <p v-if="languageEntry.transliteration" class="dashboard-wotd__translit">
+          {{ languageEntry.transliteration }}
+        </p>
+        <p class="dashboard-wotd__definition">{{ languageEntry.translation }}</p>
+      </div>
     </div>
   </section>
 </template>
@@ -193,10 +239,35 @@ onUnmounted(() => {
   text-align: center;
 }
 
+.dashboard-wotd__cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
 .dashboard-wotd__card {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.35rem;
+}
+
+.dashboard-wotd__card + .dashboard-wotd__card {
+  padding-top: 0.75rem;
+  border-top: 1px solid rgba(213, 181, 234, 0.35);
+}
+
+.dashboard-wotd__kicker {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #8c6a9e;
+  text-decoration: none;
+}
+
+a.dashboard-wotd__kicker:hover {
+  text-decoration: underline;
 }
 
 .dashboard-wotd__word {
@@ -213,6 +284,14 @@ onUnmounted(() => {
   font-weight: 700;
   color: #ad81be;
   font-style: italic;
+}
+
+.dashboard-wotd__translit {
+  margin: 0;
+  font-size: 0.88rem;
+  font-style: italic;
+  color: #8c6a9e;
+  font-weight: 700;
 }
 
 .dashboard-wotd__definition {
@@ -248,7 +327,8 @@ onUnmounted(() => {
     color: #f0e8f8;
   }
 
-  .dashboard-wotd__definition {
+  .dashboard-wotd__definition,
+  .dashboard-wotd__translit {
     color: #c5b8d4;
   }
 

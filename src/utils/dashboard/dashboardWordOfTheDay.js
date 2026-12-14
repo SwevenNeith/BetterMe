@@ -10,17 +10,19 @@ function localDateKey(date = new Date()) {
   return `${year}-${month}-${day}`
 }
 
-function storageKey(userId) {
-  return `betterme-word-of-the-day:${userId || 'anon'}`
+function storageKey(userId, slot = 'classic') {
+  const base = `betterme-word-of-the-day:${userId || 'anon'}`
+  return slot && slot !== 'classic' ? `${base}:${slot}` : base
 }
 
 /**
  * @param {string} userId
+ * @param {string} [slot]
  * @returns {{ date: string, entryId: string } | null}
  */
-function readStored(userId) {
+function readStored(userId, slot) {
   try {
-    const raw = localStorage.getItem(storageKey(userId))
+    const raw = localStorage.getItem(storageKey(userId, slot))
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return null
@@ -33,11 +35,12 @@ function readStored(userId) {
 
 /**
  * @param {string} userId
+ * @param {string} slot
  * @param {{ date: string, entryId: string }} payload
  */
-function writeStored(userId, payload) {
+function writeStored(userId, slot, payload) {
   try {
-    localStorage.setItem(storageKey(userId), JSON.stringify(payload))
+    localStorage.setItem(storageKey(userId, slot), JSON.stringify(payload))
   } catch {
     /* ignore quota / private mode */
   }
@@ -47,13 +50,14 @@ function writeStored(userId, payload) {
  * @template {{ id: string }} T
  * @param {T[]} entries
  * @param {string} userId
+ * @param {string} [slot] « classic » pour le dictionnaire de définitions, « language » pour les langues
  * @returns {T | null}
  */
-export function pickWordOfTheDay(entries, userId) {
+export function pickWordOfTheDay(entries, userId, slot = 'classic') {
   if (!Array.isArray(entries) || entries.length === 0) return null
 
   const today = localDateKey()
-  const stored = readStored(userId)
+  const stored = readStored(userId, slot)
 
   if (stored?.date === today) {
     const sameDay = entries.find((entry) => entry.id === stored.entryId)
@@ -70,6 +74,6 @@ export function pickWordOfTheDay(entries, userId) {
   const pick = pool[Math.floor(Math.random() * pool.length)]
   if (!pick) return null
 
-  writeStored(userId, { date: today, entryId: pick.id })
+  writeStored(userId, slot, { date: today, entryId: pick.id })
   return pick
 }
