@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   defaultPlanWeekMonday,
+  snapPlanStartFromOffset,
   slotEndFromStart,
   upcomingWeekPlanMonday,
   weekDayIsos,
@@ -26,5 +27,18 @@ describe('weekPlan', () => {
     assert.equal(weekDayIsos('2026-11-23')[6], '2026-11-29')
     assert.equal(slotEndFromStart('14:00', 90), '15:30')
     assert.equal(slotEndFromStart('14:00', null), '15:00')
+    assert.equal(slotEndFromStart('23:00', 60), '00:00')
+    assert.equal(slotEndFromStart('23:30', 60), '00:30')
+  })
+
+  it('cale le dépôt sur la demi-heure, jusqu’à 23:30', () => {
+    const hourPx = 40
+    assert.equal(snapPlanStartFromOffset(0, hourPx), '07:00')
+    assert.equal(snapPlanStartFromOffset(hourPx / 2 - 1, hourPx), '07:00')
+    assert.equal(snapPlanStartFromOffset(hourPx / 2, hourPx), '07:30')
+    assert.equal(snapPlanStartFromOffset(hourPx, hourPx), '08:00')
+    assert.equal(snapPlanStartFromOffset(16 * hourPx, hourPx), '23:00')
+    assert.equal(snapPlanStartFromOffset(16 * hourPx + hourPx / 2, hourPx), '23:30')
+    assert.equal(snapPlanStartFromOffset(17 * hourPx, hourPx), '23:30')
   })
 })

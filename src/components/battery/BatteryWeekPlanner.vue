@@ -21,6 +21,9 @@ import { normalizeHhMm, validatePlannedSlot } from '../../utils/battery/batteryT
 import {
   defaultPlanWeekMonday,
   slotEndFromStart,
+  snapPlanStartFromOffset,
+  WEEK_PLAN_HOUR_END,
+  WEEK_PLAN_HOUR_START,
   weekDayIsos,
 } from '../../utils/battery/weekPlan.js'
 
@@ -35,9 +38,9 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'planned'])
 
-const HOUR_START = 7
-const HOUR_END = 22
-const HOUR_PX = 34
+const HOUR_START = WEEK_PLAN_HOUR_START
+const HOUR_END = WEEK_PLAN_HOUR_END
+const HOUR_PX = 40
 const BLOCK_GAP_PX = 3
 const hours = Array.from({ length: HOUR_END - HOUR_START + 1 }, (_, index) => HOUR_START + index)
 
@@ -46,6 +49,8 @@ const SEARCH_LIMIT = 16
 
 const search = ref('')
 const dragging = ref(false)
+/** @type {import('vue').Ref<null | { dayIso: string, start: string }>} */
+const dropPreview = ref(null)
 const linkQuery = ref('')
 const confirmDelete = ref(false)
 const customCategoryName = ref('')
@@ -258,6 +263,7 @@ function onDragStart(event, payload) {
 function onDragEnd() {
   dragging.value = false
   draggingPayload = null
+  dropPreview.value = null
 }
 
 function readDropPayload(event) {
@@ -270,9 +276,9 @@ function readDropPayload(event) {
   }
 }
 
-function placeDraft(dayIso, hour, payload) {
-  if (!payload?.label) return
-  const start = `${String(hour).padStart(2, '0')}:00`
+function placeDraft(dayIso, start, payload) {
+  const normalized = normalizeHhMm(start)
+  if (!payload?.label || !normalized) return
   const activity = payload.activityId
     ? props.activities.find((item) => item.id === payload.activityId) || null
     : null
@@ -282,36 +288,42 @@ function placeDraft(dayIso, hour, payload) {
     label: payload.label,
     activity,
     dayIso,
-    start,
-    end: slotEndFromStart(start, duration) || '10:00',
+    dayIsos: [dayIso],
+    start: normalized,
+    end: slotEndFromStart(normalized, duration) || '10:00',
     categoryName: categoryNameOf(activity) || chosenCategory || defaultCategoryName(),
   }
   errorMessage.value = ''
 }
 
-function onDrop(dayIso, hour, event) {
-  const payload = readDropPayload(event)
-  dragging.value = false
-  draggingPayload = null
-  if (!payload) return
-  placeDraft(dayIso, hour, payload)
-}
-
-function onDropColumn(dayIso, event) {
+function onColumnDragOver(dayIso, event) {
   const column = event.currentTarget
   const rect = column?.getBoundingClientRect?.()
   const y = rect ? event.clientY - rect.top : 0
-  const index = Math.min(hours.length - 1, Math.max(0, Math.floor(y / HOUR_PX)))
-  onDrop(dayIso, hours[index], event)
+  dropPreview.value = { dayIso, start: snapPlanStartFromOffset(y, HOUR_PX) }
+}
+
+function onDropColumn(dayIso, event) {
+  const payload = readDropPayload(event)
+  dragging.value = false
+  draggingPayload = null
+  const start = dropPreview.value?.dayIso === dayIso ? dropPreview.value.start : null
+  dropPreview.value = null
+  if (!payload) return
+  const column = event.currentTarget
+  const rect = column?.getBoundingClientRect?.()
+  const y = rect ? event.clientY - rect.top : 0
+  placeDraft(dayIso, start || snapPlanStartFromOffset(y, HOUR_PX), payload)
 }
 
 async function onDropHobby(dayIso, event) {
   const payload = readDropPayload(event)
   dragging.value = false
   draggingPayload = null
+  dropPreview.value = null
   if (!payload?.label || saving.value || !props.userId) return
   if (!payloadIsHobby(payload)) {
-    errorMessage.value = 'Seuls les hobbies se planifient sans horaire. Pour le reste, dépose l’activité sur une heure.'
+    errorMessage.value = 'Seuls les hobbies se planifient sans horaire. Pour le reste, dépose l’activité sur un créneau.'
     return
   }
   const already = hobbiesForDay(dayIso).some((entry) => {
@@ -498,6 +510,7 @@ function openBlock(block) {
     label: block.label,
     activity,
     dayIso: block.dayIso,
+    dayIsos: [block.dayIso],
     start: block.start,
     end: block.end,
     categoryName:
@@ -544,12 +557,104 @@ function laidOutHeight(start, end, nextStart) {
   return Math.max(0, height)
 }
 
+function weekdayChip(iso) {
+  const [y, m, d] = String(iso || '').split('-').map(Number)
+  if (!y || !m || !d) return ''
+  const short = new Date(y, m - 1, d).toLocaleDateString('fr-FR', { weekday: 'short' }).replace(/\.$/, '')
+  return short.charAt(0).toLocaleUpperCase('fr-FR') + short.slice(1)
+}
+
+function orderedDayIsos(set) {
+  return weekDays.value.map((day) => day.iso).filter((iso) => set.has(iso))
+}
+
+function draftDayList() {
+  if (!draft.value) return []
+  const chosen = Array.isArray(draft.value.dayIsos) && draft.value.dayIsos.length
+    ? draft.value.dayIsos
+    : [draft.value.dayIso].filter(Boolean)
+  const set = new Set(chosen)
+  if (draft.value.id && draft.value.dayIso) set.add(draft.value.dayIso)
+  return orderedDayIsos(set)
+}
+
+function draftDaySelected(iso) {
+  return draftDayList().includes(iso)
+}
+
+function draftDayLocked(iso) {
+  return Boolean(draft.value?.id && iso === draft.value.dayIso)
+}
+
+function toggleDraftDay(iso) {
+  if (!draft.value || saving.value || draftDayLocked(iso)) return
+  const next = new Set(draftDayList())
+  if (next.has(iso)) {
+    if (!draft.value.id && next.size === 1) return
+    next.delete(iso)
+  } else {
+    next.add(iso)
+  }
+  draft.value = { ...draft.value, dayIsos: orderedDayIsos(next) }
+}
+
+function selectDraftWeekdays() {
+  if (!draft.value || saving.value) return
+  const next = new Set(weekDays.value.slice(0, 5).map((day) => day.iso))
+  if (draft.value.id && draft.value.dayIso) next.add(draft.value.dayIso)
+  draft.value = { ...draft.value, dayIsos: orderedDayIsos(next) }
+}
+
+function selectDraftAllDays() {
+  if (!draft.value || saving.value) return
+  draft.value = { ...draft.value, dayIsos: weekDays.value.map((day) => day.iso) }
+}
+
+function draftWhenLabel() {
+  const days = draftDayList()
+  if (days.length <= 1) return dayLabelOf(days[0] || draft.value?.dayIso || '')
+  return days.map((iso) => weekdayChip(iso)).join(' · ')
+}
+
+const draftSaveLabel = computed(() => {
+  if (saving.value) return 'Enregistrement…'
+  const days = draftDayList()
+  if (draft.value?.id) {
+    const extra = days.filter((iso) => iso !== draft.value.dayIso).length
+    if (extra > 1) return `Enregistrer et ajouter sur ${extra} jours`
+    if (extra === 1) return 'Enregistrer et ajouter sur 1 jour'
+    return 'Enregistrer les modifications'
+  }
+  if (days.length > 1) return `Ajouter sur ${days.length} jours`
+  return 'Ajouter à ma semaine'
+})
+
+function dropMarkTop(start) {
+  const mins = minutesOf(start)
+  if (mins == null) return '0px'
+  return `${((mins - HOUR_START * 60) / 60) * HOUR_PX}px`
+}
+
+function hasSameSlot(dayIso, current) {
+  const label = String(current?.label || '').trim().toLowerCase()
+  return blocks.value.some((block) => {
+    if (block.dayIso !== dayIso) return false
+    if (current.id && block.id === current.id) return false
+    const sameActivity = current.activity?.id && block.activityId === current.activity.id
+    const sameLabel = String(block.label || '').trim().toLowerCase() === label
+    return (sameActivity || sameLabel) && block.start === current.start && block.end === current.end
+  })
+}
+
 function layoutDay(dayIso) {
   const items = blocks.value
     .filter((item) => item.dayIso === dayIso)
     .map((item) => shownBlock(item))
-  if (draft.value?.dayIso === dayIso && !draft.value.id) {
-    items.push({ ...draft.value, id: 'draft' })
+  const previewDays = draft.value
+    ? draftDayList().filter((iso) => !draft.value.id || iso !== draft.value.dayIso)
+    : []
+  if (previewDays.includes(dayIso)) {
+    items.push({ ...draft.value, dayIso, id: 'draft' })
   }
 
   const mapped = []
@@ -557,7 +662,7 @@ function layoutDay(dayIso) {
     const start = minutesOf(block.start)
     if (start == null) continue
     const endRaw = minutesOf(block.end)
-    const end = endRaw != null && endRaw > start ? endRaw : start + 60
+    const end = endRaw == null ? start + 60 : endRaw > start ? endRaw : 24 * 60
     mapped.push({ block, start, end })
   }
   mapped.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start))
@@ -624,7 +729,7 @@ function layoutDay(dayIso) {
   })
 }
 
-async function saveExisting(current) {
+async function saveExisting(current, { reload = true } = {}) {
   /** @type {Record<string, unknown>} */
   const patch = {
     label: current.label,
@@ -635,7 +740,7 @@ async function saveExisting(current) {
     const categoryName = String(current.categoryName || '').trim()
     if (!categoryName) {
       errorMessage.value = 'Choisis une catégorie pour cette activité.'
-      return
+      return false
     }
     const ensured = await ensureTimetableCategory(
       supabase,
@@ -656,12 +761,14 @@ async function saveExisting(current) {
   }
   await updateBatteryEntry(supabase, props.userId, current.id, patch)
   useTimetableCacheStore().$patch({ isValid: false })
+  if (!reload) return true
   emit(
     'planned',
     `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)} (${current.start} – ${current.end}).`,
   )
   draft.value = null
   await loadWeek()
+  return true
 }
 
 async function addImplication(activity) {
@@ -787,9 +894,12 @@ async function confirmDraft() {
   errorMessage.value = ''
   try {
     if (current.id) {
-      await saveExisting(current)
-      return
+      const saved = await saveExisting(current, { reload: false })
+      if (!saved) return
     }
+    const targets = current.id
+      ? draftDayList().filter((iso) => iso !== current.dayIso)
+      : draftDayList()
     /** @type {Record<string, unknown>} */
     const payload = {
       label: current.label,
@@ -800,28 +910,56 @@ async function confirmDraft() {
       planned_start: current.start,
       planned_end: current.end,
     }
-    if (!current.activity?.category_id) {
+    if (targets.length && !current.activity?.category_id) {
       const categoryName = String(current.categoryName || '').trim()
       if (!categoryName) {
         errorMessage.value = 'Choisis une catégorie pour cette activité.'
-        saving.value = false
         return
       }
       payload.category_name = categoryName
     }
-    await addBatteryEntry(supabase, props.userId, current.dayIso, payload)
+    let created = 0
+    let skipped = 0
+    let createdDay = ''
+    for (const dayIso of targets) {
+      if (hasSameSlot(dayIso, current)) {
+        skipped += 1
+        continue
+      }
+      await addBatteryEntry(supabase, props.userId, dayIso, payload)
+      created += 1
+      if (!createdDay) createdDay = dayIso
+    }
+    if (!current.id && created === 0) {
+      errorMessage.value = 'Ce créneau est déjà posé sur les jours choisis.'
+      return
+    }
     useTimetableCacheStore().$patch({ isValid: false })
-    emit(
-      'planned',
-      `« ${current.label} » planifié le ${dayLabelOf(current.dayIso)} (${current.start} – ${current.end}).`,
-    )
+    const slot = `${current.start} – ${current.end}`
+    let message
+    if (current.id) {
+      message = `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)} (${slot}).`
+      if (created > 0) {
+        message += created > 1 ? ` Ajouté aussi sur ${created} jours.` : ' Ajouté aussi sur 1 jour.'
+      }
+    } else if (created === 1) {
+      message = `« ${current.label} » planifié le ${dayLabelOf(createdDay)} (${slot}).`
+    } else {
+      message = `« ${current.label} » planifié sur ${created} jours (${slot}).`
+    }
+    if (skipped > 0) {
+      message += skipped > 1 ? ` Déjà présent sur ${skipped} jours.` : ' Déjà présent sur 1 jour.'
+    }
+    emit('planned', message)
     draft.value = null
     await loadWeek()
   } catch (err) {
     console.error(err)
-    errorMessage.value =
+    const message =
       err?.message ||
       (current.id ? 'Impossible d’enregistrer cette activité.' : 'Impossible de planifier cette activité.')
+    await loadWeek()
+    errorMessage.value = message
   } finally {
     saving.value = false
   }
@@ -877,7 +1015,7 @@ watch(
         <div>
           <h2 id="week-plan-title" class="week-plan__title">Planifier ma semaine</h2>
           <p class="week-plan__sub">
-            Glisse une activité sur un jour et une heure, même si le créneau est déjà pris. Les hobbies se déposent sous le jour, sans horaire.
+            Glisse une activité sur la grille : le créneau se cale à la demi-heure, jusqu’à 23h30. Tu pourras ensuite le poser sur plusieurs jours. Les hobbies se déposent sous le jour, sans horaire.
           </p>
         </div>
         <button type="button" class="week-plan__close" aria-label="Fermer" @click="emit('close')">×</button>
@@ -984,7 +1122,8 @@ watch(
           </div>
           <div class="week-plan__hours">
             <div v-for="hour in hours" :key="hour" class="week-plan__hour" :style="{ height: `${HOUR_PX}px` }">
-              {{ String(hour).padStart(2, '0') }}:00
+              <span>{{ String(hour).padStart(2, '0') }}:00</span>
+              <span class="week-plan__hour-half">:30</span>
             </div>
           </div>
           <div
@@ -992,7 +1131,7 @@ watch(
             :key="`col-${day.iso}`"
             class="week-plan__col"
             :style="{ height: `${gridHeight}px` }"
-            @dragover.prevent
+            @dragover.prevent="onColumnDragOver(day.iso, $event)"
             @drop.prevent="onDropColumn(day.iso, $event)"
           >
             <div
@@ -1001,6 +1140,13 @@ watch(
               class="week-plan__slot"
               :style="{ height: `${HOUR_PX}px` }"
             />
+            <div
+              v-if="dragging && dropPreview?.dayIso === day.iso"
+              class="week-plan__drop-mark"
+              :style="{ top: dropMarkTop(dropPreview.start) }"
+            >
+              <span>{{ dropPreview.start }}</span>
+            </div>
             <div
               v-for="block in layoutDay(day.iso).filter((item) => item.id !== 'draft')"
               :key="block.id"
@@ -1025,7 +1171,7 @@ watch(
             </div>
             <div
               v-for="block in layoutDay(day.iso).filter((item) => item.id === 'draft')"
-              :key="`${day.iso}-draft`"
+              :key="block.id"
               class="week-plan__block week-plan__block--draft"
               :class="{ 'is-compact': block.compact }"
               :style="block.layoutStyle"
@@ -1051,7 +1197,7 @@ watch(
             <h3 :id="draft.id ? 'plan-pop-edit-title' : 'plan-pop-new-title'">
               {{ draft.id ? 'Modifier l’activité' : draft.label }}
             </h3>
-            <p>{{ dayLabelOf(draft.dayIso) }}</p>
+            <p>{{ draftWhenLabel() }}</p>
           </div>
           <button type="button" class="plan-pop__close" aria-label="Fermer" :disabled="saving" @click="closeDraft">
             ✕
@@ -1070,6 +1216,37 @@ watch(
               <input v-model="draft.start" type="time" aria-label="Début" :disabled="saving" required />
               <span>à</span>
               <input v-model="draft.end" type="time" aria-label="Fin" :disabled="saving" required />
+            </div>
+          </div>
+
+          <div class="plan-pop__group">
+            <label>Jours</label>
+            <p class="plan-pop__hint">
+              <template v-if="draft.id">
+                Coche d’autres jours pour copier ce créneau, aux mêmes horaires.
+              </template>
+              <template v-else>
+                Coche plusieurs jours pour poser ce créneau partout, aux mêmes horaires.
+              </template>
+            </p>
+            <div class="plan-pop__days" role="group" aria-label="Jours de la semaine">
+              <button
+                v-for="day in weekDays"
+                :key="`pick-${day.iso}`"
+                type="button"
+                class="plan-pop__day"
+                :class="{ 'is-on': draftDaySelected(day.iso), 'is-locked': draftDayLocked(day.iso) }"
+                :aria-pressed="draftDaySelected(day.iso)"
+                :aria-disabled="draftDayLocked(day.iso)"
+                :disabled="saving"
+                @click="toggleDraftDay(day.iso)"
+              >
+                {{ weekdayChip(day.iso) }}
+              </button>
+            </div>
+            <div class="plan-pop__day-shortcuts">
+              <button type="button" :disabled="saving" @click="selectDraftWeekdays">Lun–Ven</button>
+              <button type="button" :disabled="saving" @click="selectDraftAllDays">Toute la semaine</button>
             </div>
           </div>
 
@@ -1169,7 +1346,7 @@ watch(
               Supprimer
             </button>
             <button type="submit" class="plan-pop__save" :disabled="saving">
-              {{ saving ? 'Enregistrement…' : draft.id ? 'Enregistrer les modifications' : 'Ajouter à ma semaine' }}
+              {{ draftSaveLabel }}
             </button>
           </div>
         </form>
@@ -1502,6 +1679,7 @@ watch(
 }
 
 .week-plan__hour {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: flex-end;
@@ -1509,6 +1687,15 @@ watch(
   color: #8a9098;
   font-size: 0.68rem;
   box-sizing: border-box;
+}
+
+.week-plan__hour-half {
+  position: absolute;
+  top: 50%;
+  right: 0.3rem;
+  transform: translateY(-50%);
+  font-size: 0.6rem;
+  opacity: 0.7;
 }
 
 .week-plan__col {
@@ -1519,6 +1706,33 @@ watch(
 .week-plan__slot {
   box-sizing: border-box;
   border-top: 1px solid rgba(213, 181, 234, 0.22);
+  background-image: linear-gradient(
+    to bottom,
+    transparent calc(50% - 0.5px),
+    rgba(213, 181, 234, 0.45) calc(50% - 0.5px),
+    rgba(213, 181, 234, 0.45) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.week-plan__drop-mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: 0;
+  border-top: 2px solid #72a098;
+  pointer-events: none;
+}
+
+.week-plan__drop-mark span {
+  position: absolute;
+  top: -0.85rem;
+  left: 0.15rem;
+  color: #2f6f66;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 1;
 }
 
 .week-plan__slot:hover {
@@ -1714,6 +1928,58 @@ watch(
   font-size: 0.85rem;
   font-weight: 700;
   color: #72a098;
+}
+
+.plan-pop__days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.3rem;
+}
+
+.plan-pop__day {
+  padding: 0.45rem 0.1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(173, 129, 190, 0.4);
+  background: #fff;
+  color: #6d4d86;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.plan-pop__day.is-on {
+  background: #ad81be;
+  border-color: #ad81be;
+  color: #fff;
+}
+
+.plan-pop__day.is-locked {
+  cursor: default;
+}
+
+.plan-pop__day-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.plan-pop__day-shortcuts button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #6d4d86;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.plan-pop__day-shortcuts button:disabled,
+.plan-pop__day:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .plan-pop__pills,
@@ -1929,6 +2195,24 @@ watch(
   .plan-pop__suggest button,
   .plan-pop__links li {
     color: #d5b5ea;
+  }
+
+  .plan-pop__day {
+    background: #1c1724;
+    color: #f4eef8;
+  }
+
+  .plan-pop__day.is-on {
+    background: #ad81be;
+    color: #fff;
+  }
+
+  .plan-pop__day-shortcuts button {
+    color: #d5b5ea;
+  }
+
+  .week-plan__drop-mark span {
+    color: #b7ddd6;
   }
 }
 </style>
