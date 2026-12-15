@@ -137,7 +137,11 @@ onUnmounted(() => {
       Aucun mot dans tes dictionnaires pour l’instant.
     </p>
 
-    <div v-else class="dashboard-wotd__cards">
+    <div
+      v-else
+      class="dashboard-wotd__cards"
+      :class="{ 'dashboard-wotd__cards--pair': entry && languageEntry }"
+    >
       <div v-if="entry" class="dashboard-wotd__card">
         <p class="dashboard-wotd__kicker">Définition</p>
         <p class="dashboard-wotd__word">
@@ -177,6 +181,7 @@ onUnmounted(() => {
 
 <style scoped>
 .dashboard-wotd {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -249,11 +254,38 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .dashboard-wotd__card + .dashboard-wotd__card {
   padding-top: 0.75rem;
   border-top: 1px solid rgba(213, 181, 234, 0.35);
+}
+
+@container (min-width: 26rem) {
+  .dashboard-wotd__cards--pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    align-items: start;
+  }
+
+  .dashboard-wotd__cards--pair .dashboard-wotd__card:first-child {
+    padding-right: 0.9rem;
+  }
+
+  .dashboard-wotd__cards--pair .dashboard-wotd__card + .dashboard-wotd__card {
+    padding-top: 0;
+    padding-left: 0.9rem;
+    border-top: none;
+    border-left: 1px solid rgba(213, 181, 234, 0.35);
+  }
+}
+
+.dashboard-wotd__word,
+.dashboard-wotd__definition,
+.dashboard-wotd__translit {
+  overflow-wrap: anywhere;
 }
 
 .dashboard-wotd__kicker {
@@ -314,6 +346,25 @@ a.dashboard-wotd__kicker:hover {
 @keyframes dash-wotd-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 768px) {
+  .dashboard-wotd__cards--pair {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .dashboard-wotd__cards--pair .dashboard-wotd__card:first-child,
+  .dashboard-wotd__cards--pair .dashboard-wotd__card + .dashboard-wotd__card {
+    padding: 0;
+    border-left: none;
+  }
+
+  .dashboard-wotd__cards--pair .dashboard-wotd__card + .dashboard-wotd__card {
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(213, 181, 234, 0.35);
   }
 }
 
