@@ -18,6 +18,12 @@ import {
   setTodoQuantiteForDate,
   syncTodoIsDoneFlags,
 } from '../../services/todo/todoItems.js'
+import { setTodoStepDone, listTodoStepCompletionsInRange, listTodoSteps } from '../../services/todo/todoSteps.js'
+import {
+  attachTodoSteps,
+  buildStepDoneKeySet,
+  groupTodoSteps,
+} from '../../utils/todo/todoSteps.js'
 import {
   buildCompletionProgressMap,
   getTodosForDate,
@@ -48,15 +54,24 @@ const isLoading = ref(false)
 const loadError = ref('')
 const items = ref([])
 const completionProgress = ref(new Map())
+const stepDoneKeys = ref(new Set())
+const expandedIds = ref(new Set())
 
 const isTodoPageVisible = computed(() => isPageVisible(APP_PAGE_IDS.TODO, pageVisibility.value))
 
+const calendarItems = computed(() => {
+  const keys = stepDoneKeys.value
+  return items.value.map((item) =>
+    Array.isArray(item.steps) && item.steps.length ? { ...item, stepDoneKeys: keys } : item,
+  )
+})
+
 const todayTodos = computed(() =>
-  getTodosForDate(items.value, props.dateIso, completionProgress.value),
+  getTodosForDate(calendarItems.value, props.dateIso, completionProgress.value),
 )
 
 const progress = computed(() =>
-  getTodoProgressStats(items.value, [props.dateIso], completionProgress.value),
+  getTodoProgressStats(calendarItems.value, [props.dateIso], completionProgress.value),
 )
 
 const progressLabel = computed(() => {
@@ -82,6 +97,7 @@ async function loadTodos() {
   if (!props.userId || !isTodoPageVisible.value) {
     items.value = []
     completionProgress.value = new Map()
+    stepDoneKeys.value = new Set()
     return
   }
 
@@ -95,16 +111,23 @@ async function loadTodos() {
     // stockés sur le lundi (clé d’occurrence), pas sur le jour courant.
     const weekStart = getWeekStartISO(dateISO)
     const weekEnd = getWeekEndISO(dateISO)
-    const [todoRows, completions] = await Promise.all([
+    const [todoRows, completions, stepRows, stepCompletions] = await Promise.all([
       listTodoItems(supabase, props.userId),
       listTodoCompletionsInRange(supabase, props.userId, weekStart, weekEnd),
+      listTodoSteps(supabase, props.userId),
+      listTodoStepCompletionsInRange(supabase, props.userId, weekStart, weekEnd),
     ])
-    items.value = todoRows
+    items.value = attachTodoSteps(todoRows, groupTodoSteps(stepRows))
+    stepDoneKeys.value = buildStepDoneKeySet(stepCompletions)
     completionProgress.value = buildCompletionProgressMap(completions)
     await syncTodoIsDoneFlags(
       supabase,
       props.userId,
-      items.value,
+      items.value.map((item) =>
+        Array.isArray(item.steps) && item.steps.length
+          ? { ...item, stepDoneKeys: stepDoneKeys.value }
+          : item,
+      ),
       completionProgress.value,
       dateISO,
     )
@@ -113,6 +136,7 @@ async function loadTodos() {
     loadError.value = err.message || 'Impossible de charger les tâches du jour.'
     items.value = []
     completionProgress.value = new Map()
+    stepDoneKeys.value = new Set()
   } finally {
     isLoading.value = false
   }
@@ -164,8 +188,70 @@ async function adjustItemQuantite(item, delta) {
   }
 }
 
+function isExpanded(itemId) {
+  return expandedIds.value.has(itemId)
+}
+
+function toggleExpanded(itemId) {
+  const next = new Set(expandedIds.value)
+  if (next.has(itemId)) next.delete(itemId)
+  else next.add(itemId)
+  expandedIds.value = next
+}
+
+async function toggleStep(item, step) {
+  if (!props.userId || !item?.id || !step?.id) return
+
+  const dateISO = normalizeDateISO(item.completionDate || item.occurrenceDate || props.dateIso)
+  const keyDate = getTodoOccurrenceKeyDate(item, dateISO)
+  if (!keyDate) return
+
+  const stepKey = `${step.id}:${keyDate}`
+  const nextDone = !step.done
+  const previousKeys = stepDoneKeys.value
+  const updatedKeys = new Set(previousKeys)
+  if (nextDone) updatedKeys.add(stepKey)
+  else updatedKeys.delete(stepKey)
+  stepDoneKeys.value = updatedKeys
+
+  const source = items.value.find((row) => row.id === item.id)
+  const stepIds = (source?.steps ?? item.steps ?? []).map((row) => row.id).filter(Boolean)
+  const doneCount = stepIds.filter((id) => updatedKeys.has(`${id}:${keyDate}`)).length
+  const allDone = stepIds.length > 0 && doneCount === stepIds.length
+  const parentKey = `${item.id}:${keyDate}`
+  const previousParent = completionProgress.value.get(parentKey)
+  if (allDone) {
+    completionProgress.value.set(parentKey, { quantite_actuelle: 1, binaryDone: true })
+  } else {
+    completionProgress.value.delete(parentKey)
+  }
+  completionProgress.value = new Map(completionProgress.value)
+  item.is_done = allDone
+  const index = items.value.findIndex((row) => row.id === item.id)
+  if (index >= 0) {
+    items.value[index] = { ...items.value[index], is_done: allDone }
+  }
+
+  try {
+    await setTodoStepDone(supabase, props.userId, source ?? item, step.id, dateISO, nextDone)
+  } catch (err) {
+    console.error(err)
+    stepDoneKeys.value = previousKeys
+    if (previousParent) completionProgress.value.set(parentKey, previousParent)
+    else completionProgress.value.delete(parentKey)
+    completionProgress.value = new Map(completionProgress.value)
+    const rolledBack = Boolean(previousParent?.binaryDone)
+    item.is_done = rolledBack
+    if (index >= 0) {
+      items.value[index] = { ...items.value[index], is_done: rolledBack }
+    }
+    loadError.value = err.message || 'Impossible de mettre à jour l’étape.'
+  }
+}
+
 async function toggleItem(item) {
   if (!props.userId || !item?.id) return
+  if (Array.isArray(item.steps) && item.steps.length) return
   if (hasTodoQuantiteCible(item)) {
     const cible = Number(item.quantite_cible)
     const next = item.occurrenceDone ? 0 : cible
@@ -255,10 +341,39 @@ onUnmounted(() => {
             getTodoItemColorClass(item),
             {
               'dashboard-todos__item--done': item.occurrenceDone,
+              'dashboard-todos__item--steps': item.steps?.length,
             },
           ]"
         >
-          <div v-if="item.occurrenceQuantiteCible" class="dashboard-todos__quantite">
+          <button
+            v-if="item.steps?.length"
+            type="button"
+            class="dashboard-todos__fold"
+            :aria-expanded="isExpanded(item.id)"
+            :aria-label="
+              isExpanded(item.id)
+                ? `Masquer les étapes de « ${item.nom} »`
+                : `Afficher les étapes de « ${item.nom} », ${item.stepDoneCount}/${item.steps.length}`
+            "
+            @click="toggleExpanded(item.id)"
+          >
+            <svg
+              class="dashboard-todos__chevron"
+              :class="{ 'dashboard-todos__chevron--open': isExpanded(item.id) }"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.4"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="9 6 15 12 9 18" />
+            </svg>
+            {{ item.stepDoneCount }}/{{ item.steps.length }}
+          </button>
+          <div v-else-if="item.occurrenceQuantiteCible" class="dashboard-todos__quantite">
             <button
               type="button"
               class="dashboard-todos__quantite-btn"
@@ -281,7 +396,7 @@ onUnmounted(() => {
             </button>
           </div>
           <label
-            v-else
+            v-else-if="!item.steps?.length"
             class="dashboard-todos__check"
             :title="item.occurrenceDone ? 'Marquer comme à faire' : 'Marquer comme fait'"
           >
@@ -293,8 +408,45 @@ onUnmounted(() => {
             />
             <span class="dashboard-todos__check-box" aria-hidden="true" />
           </label>
-          <span class="dashboard-todos__label">{{ item.nom }}</span>
+          <button
+            v-if="item.steps?.length"
+            type="button"
+            class="dashboard-todos__label dashboard-todos__label-btn"
+            @click="toggleExpanded(item.id)"
+          >
+            {{ item.nom }}
+          </button>
+          <span v-else class="dashboard-todos__label">{{ item.nom }}</span>
           <span v-if="item.is_promesse" class="dashboard-todos__badge">Promesse</span>
+          <span
+            v-if="item.steps?.length"
+            class="dashboard-todos__track"
+            aria-hidden="true"
+          >
+            <span
+              class="dashboard-todos__track-fill"
+              :style="{
+                width: `${Math.round((item.stepDoneCount / item.steps.length) * 100)}%`,
+              }"
+            />
+          </span>
+          <ul v-if="item.steps?.length && isExpanded(item.id)" class="dashboard-todos__steps">
+            <li v-for="step in item.steps" :key="step.id">
+              <label class="dashboard-todos__step" :class="{ 'dashboard-todos__step--done': step.done }">
+                <input
+                  type="checkbox"
+                  :checked="step.done"
+                  :aria-label="
+                    step.done
+                      ? `Marquer « ${step.nom} » comme non fait`
+                      : `Marquer « ${step.nom} » comme fait`
+                  "
+                  @change="toggleStep(item, step)"
+                />
+                <span>{{ step.nom }}</span>
+              </label>
+            </li>
+          </ul>
         </li>
       </ul>
       <TodoEncouragementMessage :stats="progress" :date-iso="dateIso" />
@@ -389,6 +541,100 @@ onUnmounted(() => {
 
 .dashboard-todos__item--done {
   opacity: 0.72;
+}
+
+.dashboard-todos__item--steps {
+  flex-wrap: wrap;
+}
+
+.dashboard-todos__fold,
+.dashboard-todos__label-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dashboard-todos__fold {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-width: 3.2rem;
+  padding: 0.16rem 0.42rem 0.16rem 0.28rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--todo-freq-accent, #ad81be) 16%, white);
+  font-size: 0.75rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--todo-freq-accent, #ad81be);
+}
+
+.dashboard-todos__chevron {
+  width: 0.85rem;
+  height: 0.85rem;
+  transition: transform 0.16s ease;
+}
+
+.dashboard-todos__chevron--open {
+  transform: rotate(90deg);
+}
+
+.dashboard-todos__track {
+  flex: 1 0 100%;
+  display: block;
+  height: 0.28rem;
+  margin-top: 0.15rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--todo-freq-accent, #ad81be) 16%, white);
+  overflow: hidden;
+}
+
+.dashboard-todos__track-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--todo-freq-accent, #ad81be);
+}
+
+.dashboard-todos__steps {
+  flex: 1 0 100%;
+  list-style: none;
+  margin: 0.15rem 0 0;
+  padding: 0.4rem 0 0;
+  border-top: 1px solid var(--todo-freq-border, rgba(213, 181, 234, 0.35));
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.dashboard-todos__step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  padding: 0.28rem 0.45rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, white 78%, var(--todo-freq-bg, transparent));
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #2c3e50;
+  cursor: pointer;
+}
+
+.dashboard-todos__step input {
+  margin-top: 0.15rem;
+  accent-color: var(--todo-freq-accent, #ad81be);
+}
+
+.dashboard-todos__step--done span {
+  color: #7f8c8d;
+  text-decoration: line-through;
 }
 
 .dashboard-todos__check {
@@ -525,8 +771,14 @@ onUnmounted(() => {
     background: rgba(255, 255, 255, 0.18);
   }
 
-  .dashboard-todos__quantite-value {
+  .dashboard-todos__quantite-value,
+  .dashboard-todos__step {
     color: #f0e8f8;
+  }
+
+  .dashboard-todos__fold {
+    background: color-mix(in srgb, var(--todo-freq-accent, #d5b5ea) 28%, transparent);
+    color: var(--todo-freq-accent, #d5b5ea);
   }
 
   .dashboard-todos__state {

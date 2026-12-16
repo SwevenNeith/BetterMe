@@ -24,6 +24,21 @@ import {
 } from '../services/todo/todoItems.js'
 import { loadTodoPromesseLimits } from '../services/todo/todoPromesseSettings.js'
 import {
+  listTodoStepCompletionsInRange,
+  listTodoSteps,
+  saveTodoSteps,
+  setTodoStepDone,
+} from '../services/todo/todoSteps.js'
+import { usePointerReorder } from '../composables/usePointerReorder.js'
+import {
+  attachTodoSteps,
+  buildStepDoneKeySet,
+  groupTodoSteps,
+  moveListItem,
+  normalizeTodoStepDrafts,
+  TODO_STEP_LIMIT,
+} from '../utils/todo/todoSteps.js'
+import {
   rolloverOverdueNoteTodos,
   syncNoteStatusFromTodoCompletion,
 } from '../services/notes/noteTodoSync.js'
@@ -128,6 +143,22 @@ const formNameInputRef = ref(null)
 const editingItemId = ref(null)
 const items = ref([])
 const completionProgress = ref(new Map())
+const stepDoneKeys = ref(new Set())
+const stepInput = ref('')
+const editingStepKey = ref(null)
+const editingStepDraft = ref('')
+const editingStepInputRef = ref(null)
+const formStepListRef = ref(null)
+let formStepSeq = 1
+
+function stampFormStep(step) {
+  formStepSeq += 1
+  return {
+    id: step?.id ? String(step.id) : null,
+    nom: String(step?.nom ?? '').trim().slice(0, 120),
+    _key: step?._key || step?.id || `draft-${formStepSeq}`,
+  }
+}
 const draggingItemId = ref(null)
 const pendingDeleteItem = ref(null)
 const pendingSnoozeItem = ref(null)
@@ -170,6 +201,7 @@ const todoForm = reactive({
   is_promesse: false,
   quantite_cible: 0,
   batteryCost: 0,
+  steps: [],
 })
 
 const pendingDeleteBatteryCount = ref(0)
@@ -201,16 +233,21 @@ const { clearDraft: clearTodoDraft, restoreDraft: restoreTodoDraft } = useFormDr
       is_promesse: todoForm.is_promesse,
       quantite_cible: todoForm.quantite_cible,
       batteryCost: todoForm.batteryCost,
+      steps: todoForm.steps.map((step) => ({ id: step.id, nom: step.nom })),
     },
+    stepInput: stepInput.value,
     addToPlanning: addToPlanning.value,
     planningForm: { ...planningForm },
   }),
   setState: (state) => {
     if (!state || typeof state !== 'object') return
     if (state.todoForm && typeof state.todoForm === 'object') {
-      Object.assign(todoForm, state.todoForm)
+      const { steps, ...rest } = state.todoForm
+      Object.assign(todoForm, rest)
       if (state.todoForm.batteryCost == null) todoForm.batteryCost = 0
+      if (Array.isArray(steps)) todoForm.steps = normalizeTodoStepDrafts(steps).map((step) => stampFormStep(step))
     }
+    if (typeof state.stepInput === 'string') stepInput.value = state.stepInput
     addToPlanning.value = Boolean(state.addToPlanning)
     if (state.planningForm && typeof state.planningForm === 'object') {
       Object.assign(planningForm, createDefaultPlanningForm(), state.planningForm)
@@ -336,12 +373,19 @@ const periodSubtitle = computed(() => {
   return ''
 })
 
+const itemsForCalendar = computed(() => {
+  const keys = stepDoneKeys.value
+  return items.value.map((item) =>
+    Array.isArray(item.steps) && item.steps.length ? { ...item, stepDoneKeys: keys } : item,
+  )
+})
+
 const dailyItems = computed(() =>
-  getTodosForDate(items.value, anchorDate.value, completionProgress.value),
+  getTodosForDate(itemsForCalendar.value, anchorDate.value, completionProgress.value),
 )
 
 const weeklyGoalItems = computed(() =>
-  getTodosForWeek(items.value, anchorDate.value, completionProgress.value),
+  getTodosForWeek(itemsForCalendar.value, anchorDate.value, completionProgress.value),
 )
 
 const monthGrid = computed(() => {
@@ -353,7 +397,7 @@ const monthGrid = computed(() => {
     const cell = parseISODate(dateISO)
     const inMonth = cell.year === year && cell.month === month
     const dayItems = inMonth
-      ? getTodosForDate(items.value, dateISO, completionProgress.value)
+      ? getTodosForDate(itemsForCalendar.value, dateISO, completionProgress.value)
       : []
     return {
       dateISO,
@@ -399,6 +443,65 @@ function formatTimeForInput(value) {
 
 const formFrequencyClass = computed(() => getTodoFrequencyClass(todoForm.frequence))
 
+function addFormStep() {
+  const nom = stepInput.value.trim()
+  if (!nom) return
+  if (todoForm.steps.length >= TODO_STEP_LIMIT) {
+    formError.value = `${TODO_STEP_LIMIT} étapes maximum.`
+    return
+  }
+  formError.value = ''
+  todoForm.steps.push(stampFormStep({ id: null, nom }))
+  stepInput.value = ''
+  todoForm.quantite_cible = 0
+}
+
+const {
+  fromIndex: formStepDragIndex,
+  overIndex: formStepOverIndex,
+  onPointerDown: onFormStepPointerDown,
+  onPointerMove: onFormStepPointerMove,
+  onPointerUp: onFormStepPointerUp,
+  onPointerCancel: onFormStepPointerCancel,
+} = usePointerReorder({
+  listRef: formStepListRef,
+  onReorder(from, to) {
+    todoForm.steps = moveListItem(todoForm.steps, from, to)
+  },
+})
+
+function removeFormStep(index) {
+  const step = todoForm.steps[index]
+  if (step?._key === editingStepKey.value) cancelEditFormStep()
+  todoForm.steps.splice(index, 1)
+}
+
+function bindEditingStepInput(el) {
+  editingStepInputRef.value = el
+}
+
+async function startEditFormStep(step) {
+  if (!step?._key) return
+  editingStepKey.value = step._key
+  editingStepDraft.value = step.nom
+  await nextTick()
+  editingStepInputRef.value?.focus()
+  editingStepInputRef.value?.select()
+}
+
+function commitEditFormStep(index) {
+  const step = todoForm.steps[index]
+  if (!step || step._key !== editingStepKey.value) return
+  const nom = editingStepDraft.value.trim().slice(0, 120)
+  if (nom) step.nom = nom
+  cancelEditFormStep()
+}
+
+function cancelEditFormStep() {
+  editingStepKey.value = null
+  editingStepDraft.value = ''
+}
+
 function applyFormDefaultsForView() {
   todoForm.frequence = getDefaultTodoFrequencyForView(viewMode.value)
   todoForm.jour_semaine = null
@@ -419,6 +522,9 @@ function resetForm() {
   todoForm.is_promesse = false
   todoForm.quantite_cible = 0
   todoForm.batteryCost = 0
+  todoForm.steps = []
+  stepInput.value = ''
+  cancelEditFormStep()
   editingItemId.value = null
   editingItemHasPlanningLink.value = false
   editingPlanningEventCount.value = 0
@@ -461,6 +567,8 @@ async function openEditForm(item) {
   todoForm.date_echeance = normalizeDateISO(item.date_echeance) || getLocalTodayISO()
   todoForm.is_promesse = Boolean(item.is_promesse)
   todoForm.quantite_cible = item.quantite_cible ?? 0
+  todoForm.steps = (item.steps ?? []).map((step) => stampFormStep(step))
+  stepInput.value = ''
   todoForm.batteryCost = 0
   editingItemHasPlanningLink.value = false
   editingPlanningEventCount.value = 0
@@ -573,7 +681,7 @@ function progressMapKey(item, dateISO) {
 
 const currentProgress = computed(() => {
   const keys = completionProgress.value
-  const list = items.value
+  const list = itemsForCalendar.value
 
   if (viewMode.value === TODO_VIEW_MODE.DAY) {
     const anchor = normalizeDateISO(anchorDate.value)
@@ -687,9 +795,10 @@ async function loadData() {
     }
     const { start, end } = getTodoCompletionsFetchRange(anchorDate.value, viewMode.value)
     const todayISO = getLocalTodayISO()
-    const [itemsData, limits] = await Promise.all([
+    const [itemsData, limits, stepRows] = await Promise.all([
       listTodoItems(supabase, userId.value),
       loadTodoPromesseLimits(userId.value),
+      listTodoSteps(supabase, userId.value),
     ])
     // Élargir la fenêtre pour inclure les échéances (sync is_done / quantités atteintes)
     let fetchStart = start < todayISO ? start : todayISO
@@ -700,13 +809,12 @@ async function loadData() {
       if (due < fetchStart) fetchStart = due
       if (due > fetchEnd) fetchEnd = due
     }
-    const completionsData = await listTodoCompletionsInRange(
-      supabase,
-      userId.value,
-      fetchStart,
-      fetchEnd,
-    )
-    items.value = itemsData
+    const [completionsData, stepCompletions] = await Promise.all([
+      listTodoCompletionsInRange(supabase, userId.value, fetchStart, fetchEnd),
+      listTodoStepCompletionsInRange(supabase, userId.value, fetchStart, fetchEnd),
+    ])
+    items.value = attachTodoSteps(itemsData, groupTodoSteps(stepRows))
+    stepDoneKeys.value = buildStepDoneKeySet(stepCompletions)
     completionProgress.value = buildCompletionProgressMap(completionsData)
     promesseLimits.value = limits
     // Affiche d’abord la liste, puis sync is_done / liens EDT en arrière-plan.
@@ -716,7 +824,11 @@ async function loadData() {
         await syncTodoIsDoneFlags(
           supabase,
           userId.value,
-          items.value,
+          items.value.map((item) =>
+            Array.isArray(item.steps) && item.steps.length
+              ? { ...item, stepDoneKeys: stepDoneKeys.value }
+              : item,
+          ),
           completionProgress.value,
           todayISO,
         )
@@ -729,6 +841,7 @@ async function loadData() {
     console.error(err)
     loadError.value = err.message || 'Impossible de charger la liste.'
     items.value = []
+    stepDoneKeys.value = new Set()
     completionProgress.value = new Map()
     isLoading.value = false
   }
@@ -874,7 +987,11 @@ async function submitForm() {
     date_echeance: dateEcheance,
     is_promesse: todoForm.is_promesse,
     quantite_cible:
-      todoForm.quantite_cible > 0 ? Math.round(Number(todoForm.quantite_cible)) : null,
+      normalizeTodoStepDrafts(todoForm.steps).length > 0
+        ? null
+        : todoForm.quantite_cible > 0
+          ? Math.round(Number(todoForm.quantite_cible))
+          : null,
     reminder: reminderFields.reminder,
     reminder_time: reminderFields.reminder_time,
   }
@@ -939,6 +1056,17 @@ async function submitForm() {
       savedTodo = await createTodoItem(supabase, userId.value, payload, {
         skipReminderSchedule,
       })
+    }
+
+    if (savedTodo?.id) {
+      const drafts = normalizeTodoStepDrafts([
+        ...todoForm.steps,
+        ...(stepInput.value.trim() ? [{ id: null, nom: stepInput.value }] : []),
+      ])
+      const hadSteps = Boolean(items.value.find((row) => row.id === savedTodo.id)?.steps?.length)
+      if (drafts.length || hadSteps) {
+        await saveTodoSteps(supabase, userId.value, savedTodo.id, drafts)
+      }
     }
 
     if (addToPlanning.value && !editingItemHasPlanningLink.value) {
@@ -1190,8 +1318,90 @@ async function adjustItemQuantite(item, delta) {
   }
 }
 
+const stepOrderSaves = new Map()
+
+async function reorderItemSteps(item, orderedSteps) {
+  if (!userId.value || !item?.id) return
+  const index = items.value.findIndex((row) => row.id === item.id)
+  if (index < 0) return
+  const nextSteps = orderedSteps.map((step, order) => ({
+    id: step.id,
+    nom: step.nom,
+    sort_order: order,
+  }))
+  items.value[index] = { ...items.value[index], steps: nextSteps }
+  items.value = items.value.slice()
+
+  const run = async () => {
+    const current = items.value.find((row) => row.id === item.id)
+    if (!current?.steps) return
+    await saveTodoSteps(supabase, userId.value, item.id, current.steps)
+  }
+  const prev = stepOrderSaves.get(item.id) || Promise.resolve()
+  const next = prev.then(run, run).catch(async (err) => {
+    console.error(err)
+    loadError.value = err.message || 'Impossible d’enregistrer l’ordre des étapes.'
+    try {
+      await loadData()
+    } catch (reloadErr) {
+      console.error(reloadErr)
+    }
+  })
+  stepOrderSaves.set(item.id, next)
+}
+
+async function toggleStep(item, step) {
+  if (!userId.value || !item?.id || !step?.id) return
+
+  const dateISO = itemActionDate(item)
+  const keyDate = getTodoOccurrenceKeyDate(item, dateISO)
+  if (!keyDate) return
+
+  const stepKey = `${step.id}:${keyDate}`
+  const next = !step.done
+  const previousKeys = stepDoneKeys.value
+  const updatedKeys = new Set(previousKeys)
+  if (next) updatedKeys.add(stepKey)
+  else updatedKeys.delete(stepKey)
+  stepDoneKeys.value = updatedKeys
+
+  const source = items.value.find((row) => row.id === item.id)
+  const stepIds = (source?.steps ?? item.steps ?? []).map((row) => row.id).filter(Boolean)
+  const doneCount = stepIds.filter((id) => updatedKeys.has(`${id}:${keyDate}`)).length
+  const allDone = stepIds.length > 0 && doneCount === stepIds.length
+  const parentKey = progressMapKey(item, dateISO)
+  const previousParent = completionProgress.value.get(parentKey)
+  if (allDone) {
+    completionProgress.value.set(parentKey, { quantite_actuelle: 1, binaryDone: true })
+  } else {
+    completionProgress.value.delete(parentKey)
+  }
+  completionProgress.value = new Map(completionProgress.value)
+  syncSourceItemDone(item.id, allDone)
+
+  try {
+    await setTodoStepDone(supabase, userId.value, source ?? item, step.id, dateISO, next)
+    if (item.note_id) {
+      try {
+        await syncNoteStatusFromTodoCompletion(supabase, userId.value, item, allDone)
+      } catch (syncErr) {
+        console.error(syncErr)
+      }
+    }
+  } catch (err) {
+    console.error(err)
+    stepDoneKeys.value = previousKeys
+    if (previousParent) completionProgress.value.set(parentKey, previousParent)
+    else completionProgress.value.delete(parentKey)
+    completionProgress.value = new Map(completionProgress.value)
+    syncSourceItemDone(item.id, Boolean(previousParent?.binaryDone))
+    loadError.value = err.message || 'Impossible de mettre à jour l’étape.'
+  }
+}
+
 async function toggleItem(item) {
   if (!userId.value || !item?.id) return
+  if (Array.isArray(item.steps) && item.steps.length) return
   if (hasTodoQuantiteCible(item)) {
     const cible = Number(item.quantite_cible)
     const next = item.occurrenceDone ? 0 : cible
@@ -1535,6 +1745,7 @@ watch(userId, (id) => {
             required
           />
           <input
+            v-if="!todoForm.steps.length"
             v-model.number="todoForm.quantite_cible"
             type="number"
             class="todo-form-input todo-form-input--qty"
@@ -1561,6 +1772,110 @@ watch(userId, (id) => {
           placeholder="Détails, contexte, notes…"
         />
       </label>
+
+      <div class="todo-form-field">
+        <span class="todo-form-label">
+          Étapes <span class="todo-form-optional">(optionnel)</span>
+        </span>
+        <div class="todo-form-steps-add">
+          <input
+            v-model="stepInput"
+            type="text"
+            class="todo-form-input"
+            maxlength="120"
+            placeholder="Ex. : Wordle, Sudoku…"
+            aria-label="Nom de l’étape"
+            @keydown.enter.prevent="addFormStep"
+          />
+          <button type="button" class="todo-form-step-add" @click="addFormStep">Ajouter</button>
+        </div>
+        <ul v-if="todoForm.steps.length" ref="formStepListRef" class="todo-form-steps">
+          <li
+            v-for="(step, index) in todoForm.steps"
+            :key="step._key"
+            :data-reorder-index="index"
+            :class="{
+              'todo-form-step--dragging': formStepDragIndex === index,
+              'todo-form-step--over': formStepOverIndex === index && formStepDragIndex !== index,
+            }"
+          >
+            <button
+              type="button"
+              class="todo-form-step-handle"
+              title="Glisser pour réordonner"
+              :aria-label="`Réordonner « ${step.nom} »`"
+              @pointerdown="onFormStepPointerDown(index, $event)"
+              @pointermove="onFormStepPointerMove"
+              @pointerup="onFormStepPointerUp"
+              @pointercancel="onFormStepPointerCancel"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="9" cy="7" r="1.4" />
+                <circle cx="15" cy="7" r="1.4" />
+                <circle cx="9" cy="12" r="1.4" />
+                <circle cx="15" cy="12" r="1.4" />
+                <circle cx="9" cy="17" r="1.4" />
+                <circle cx="15" cy="17" r="1.4" />
+              </svg>
+            </button>
+            <input
+              v-if="editingStepKey === step._key"
+              :ref="bindEditingStepInput"
+              v-model="editingStepDraft"
+              type="text"
+              class="todo-form-input todo-form-step-edit"
+              maxlength="120"
+              :aria-label="`Nom de « ${step.nom} »`"
+              @keydown.enter.prevent="commitEditFormStep(index)"
+              @keydown.escape.prevent="cancelEditFormStep"
+              @blur="commitEditFormStep(index)"
+            />
+            <button
+              v-else
+              type="button"
+              class="todo-form-step-name"
+              @click="startEditFormStep(step)"
+            >
+              {{ step.nom }}
+            </button>
+            <button
+              v-if="editingStepKey !== step._key"
+              type="button"
+              class="todo-form-step-edit-btn"
+              title="Modifier"
+              :aria-label="`Modifier « ${step.nom} »`"
+              @click="startEditFormStep(step)"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="todo-form-step-remove"
+              :aria-label="`Retirer « ${step.nom} »`"
+              @click="removeFormStep(index)"
+            >
+              ✕
+            </button>
+          </li>
+        </ul>
+        <p class="todo-form-hint">
+          La tâche ne se coche pas. Chaque étape se coche, et la carte affiche la progression
+          (par exemple 3/7). Un clic sur la tâche ouvre ou ferme la liste. Glisse une étape pour
+          changer son ordre. Les coches suivent la fréquence : un quotidien repart à zéro chaque jour.
+        </p>
+      </div>
 
       <div class="todo-form-field">
         <span class="todo-form-label">Fréquence</span>
@@ -1760,6 +2075,8 @@ watch(userId, (id) => {
               :dragging="draggingItemId === item.id"
               role="listitem"
               @toggle="toggleItem(item)"
+              @toggle-step="toggleStep(item, $event)"
+              @reorder-steps="reorderItemSteps(item, $event)"
               @increment="adjustItemQuantite(item, 1)"
               @decrement="adjustItemQuantite(item, -1)"
               @edit="openEditForm(item)"
@@ -1784,6 +2101,8 @@ watch(userId, (id) => {
             :item="item"
             role="listitem"
             @toggle="toggleItem(item)"
+            @toggle-step="toggleStep(item, $event)"
+            @reorder-steps="reorderItemSteps(item, $event)"
             @increment="adjustItemQuantite(item, 1)"
             @decrement="adjustItemQuantite(item, -1)"
             @edit="openEditForm(item)"
@@ -2263,6 +2582,118 @@ watch(userId, (id) => {
   flex-direction: column;
   gap: 0.3rem;
   min-width: 0;
+}
+
+.todo-form-steps-add {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.todo-form-steps-add .todo-form-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-form-step-add,
+.todo-form-step-edit-btn,
+.todo-form-step-remove {
+  border: 1px solid rgba(213, 181, 234, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #ad81be;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.todo-form-step-add {
+  padding: 0.5rem 0.75rem;
+  white-space: nowrap;
+}
+
+.todo-form-steps {
+  list-style: none;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.todo-form-steps li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.4rem 0.28rem 0.2rem;
+  border-radius: 10px;
+  background: rgba(213, 181, 234, 0.12);
+  color: #2c3e50;
+  font-weight: 700;
+}
+
+.todo-form-step--dragging {
+  opacity: 0.45;
+}
+
+.todo-form-step--over {
+  box-shadow: inset 0 2px 0 #ad81be;
+}
+
+.todo-form-step-handle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.45rem;
+  height: 1.7rem;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #ad81be;
+  cursor: grab;
+  touch-action: none;
+}
+
+.todo-form-step-handle svg {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.todo-form-step-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  word-break: break-word;
+  cursor: text;
+}
+
+.todo-form-step-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 0.28rem 0.45rem;
+}
+
+.todo-form-step-edit-btn,
+.todo-form-step-remove {
+  width: 1.7rem;
+  height: 1.7rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.todo-form-step-edit-btn svg {
+  width: 0.85rem;
+  height: 0.85rem;
 }
 
 .todo-form-battery-cost input {

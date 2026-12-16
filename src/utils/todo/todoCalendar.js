@@ -130,6 +130,35 @@ export function isTodoDueOnDate(item, dateISO) {
   return false
 }
 
+function decorateTodoSteps(item, completionDate) {
+  if (!Array.isArray(item?.steps) || item.steps.length === 0) return item?.steps
+  return item.steps.map((step) => ({
+    id: step.id,
+    nom: step.nom,
+    sort_order: step.sort_order ?? 0,
+    done: Boolean(completionDate && item.stepDoneKeys?.has(`${step.id}:${completionDate}`)),
+  }))
+}
+
+function resolveStepCounts(item, dateISO) {
+  const steps = item?.steps
+  if (!Array.isArray(steps) || steps.length === 0) return null
+  const keyDate = getTodoOccurrenceKeyDate(item, dateISO)
+  const mapped =
+    Boolean(keyDate) &&
+    normalizeDateISO(item.completionDate) === keyDate &&
+    steps.every((step) => typeof step.done === 'boolean')
+  let done = 0
+  for (const step of steps) {
+    if (mapped) {
+      if (step.done) done += 1
+    } else if (keyDate && item.stepDoneKeys?.has(`${step.id}:${keyDate}`)) {
+      done += 1
+    }
+  }
+  return { done, total: steps.length }
+}
+
 /** Date de clé pour complétions (lundi de la semaine pour un objectif hebdo). */
 export function getTodoOccurrenceKeyDate(item, dateISO) {
   const target = normalizeDateISO(dateISO)
@@ -143,18 +172,26 @@ export function getTodoOccurrenceKeyDate(item, dateISO) {
 function mapTodoOccurrence(item, dateISO, progressMap) {
   const occurrenceDate = normalizeDateISO(dateISO)
   const completionDate = getTodoOccurrenceKeyDate(item, occurrenceDate)
-  const occurrenceQuantiteCible = hasTodoQuantiteCible(item) ? Number(item.quantite_cible) : null
+  const steps = decorateTodoSteps(item, completionDate)
+  const hasSteps = Array.isArray(steps) && steps.length > 0
+  const occurrenceQuantiteCible =
+    hasSteps || !hasTodoQuantiteCible(item) ? null : Number(item.quantite_cible)
   const occurrenceQuantiteActuelle = occurrenceQuantiteCible
     ? getOccurrenceQuantiteActuelle(item, occurrenceDate, progressMap)
     : null
-
-  return {
+  const view = {
     ...item,
     occurrenceDate,
     completionDate,
+    steps,
     occurrenceQuantiteCible,
     occurrenceQuantiteActuelle,
-    occurrenceDone: isTodoCompletedOnDate(item, occurrenceDate, progressMap),
+  }
+
+  return {
+    ...view,
+    stepDoneCount: hasSteps ? steps.filter((step) => step.done).length : 0,
+    occurrenceDone: isTodoCompletedOnDate(view, occurrenceDate, progressMap),
   }
 }
 
@@ -221,6 +258,12 @@ export function isTodoCompletedOnDate(item, dateISO, progressMap) {
   const target = normalizeDateISO(dateISO)
   if (!target) return false
 
+  const stepCounts = resolveStepCounts(item, target)
+  if (stepCounts) {
+    if (!isTodoDueOnDate(item, target)) return false
+    return stepCounts.done >= stepCounts.total
+  }
+
   if (hasTodoQuantiteCible(item)) {
     if (!isTodoDueOnDate(item, target)) return false
     return getOccurrenceQuantiteActuelle(item, target, progressMap) >= Number(item.quantite_cible)
@@ -244,6 +287,11 @@ export function isTodoCompletedOnDate(item, dateISO, progressMap) {
  */
 export function getOccurrenceProgressFraction(item, dateISO, progressMap) {
   if (!isTodoDueOnDate(item, dateISO)) return 0
+
+  const stepCounts = resolveStepCounts(item, dateISO)
+  if (stepCounts) {
+    return stepCounts.total ? stepCounts.done / stepCounts.total : 0
+  }
 
   if (hasTodoQuantiteCible(item)) {
     const cible = Number(item.quantite_cible)
