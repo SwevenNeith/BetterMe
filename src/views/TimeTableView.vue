@@ -338,6 +338,12 @@ function switchToEditMode() {
   openEventForEditDirect(event)
 }
 
+function requestDeleteViewingEvent() {
+  const eventId = viewingEvent.value?.id
+  closeReadModal()
+  if (eventId) requestDeleteEvent(eventId)
+}
+
 async function openEventForEditDirect(event) {
   const original = userEvents.value.find((e) => e.id === event.id) ?? event
 
@@ -2797,7 +2803,7 @@ const getPositionedEventsForDay = (dayIdx) => {
             <button
               class="read-action-btn read-action-btn--delete"
               type="button"
-              @click="closeReadModal(); requestDeleteEvent(viewingEvent.id)"
+              @click="requestDeleteViewingEvent"
             >
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
                 <polyline points="3 6 5 6 21 6"></polyline>
