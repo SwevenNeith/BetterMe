@@ -1,10 +1,20 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import LibraryEntryForm from '../components/flashcards/LibraryEntryForm.vue'
+import RichText from '../components/flashcards/RichText.vue'
 import { APP_PAGE_IDS } from '../constants/common/appPages.js'
 import { usePageDisplayLabel } from '../composables/usePageDisplayLabel.js'
+import {
+  deleteCard,
+  deleteCategory,
+  deleteDomain,
+  saveCard,
+  saveCategory,
+  saveDomain,
+} from '../services/flashcards/flashcardsAdmin.js'
 import { listFlashcardLibrary } from '../services/flashcards/flashcardsLibrary.js'
-import RichText from '../components/flashcards/RichText.vue'
+import { countDueRevisions, listActiveQuizzes } from '../services/flashcards/flashcardsQuiz.js'
 
 const { pageTitle } = usePageDisplayLabel(APP_PAGE_IDS.FLASHCARDS, undefined, {
   setDocumentTitle: true,
@@ -15,13 +25,22 @@ const router = useRouter()
 
 const isLoading = ref(true)
 const loadError = ref('')
+const actionError = ref('')
 const domains = ref([])
 const categories = ref([])
 const cards = ref([])
+const dueByDomain = ref({})
+const activeQuizzes = ref([])
 const flippedId = ref(null)
+const formKind = ref('')
+const editing = ref(null)
+const saving = ref(false)
+const pendingDelete = ref(null)
 
 const domainId = computed(() => String(route.query.domaine || ''))
 const categoryId = computed(() => String(route.query.categorie || ''))
+const focusCardId = computed(() => String(route.query.carte || ''))
+const returnQuizId = computed(() => String(route.query.retour || ''))
 
 const currentDomain = computed(() => domains.value.find((item) => item.id === domainId.value) || null)
 const currentCategory = computed(
@@ -68,17 +87,59 @@ const visibleCards = computed(() =>
   cards.value.filter((card) => card.category === currentCategory.value?.id),
 )
 
+const dueTotal = computed(() => Object.values(dueByDomain.value).reduce((sum, count) => sum + count, 0))
+
 const subtitle = computed(() => {
   if (level.value === 'cards' && currentCategory.value) {
     const total = visibleCards.value.length
-    return `${total} carte${total > 1 ? 's' : ''} · clique une carte pour la retourner`
+    return `${currentDomain.value?.name || ''} · ${currentCategory.value.name} · ${total} carte${total > 1 ? 's' : ''}`
   }
   if (level.value === 'categories' && currentDomain.value) {
     const total = visibleCategories.value.length
-    return `${total} catégorie${total > 1 ? 's' : ''}`
+    return `${currentDomain.value.name} · ${total} catégorie${total > 1 ? 's' : ''}`
   }
-  const total = domains.value.length
-  return total ? `${total} domaine${total > 1 ? 's' : ''}` : 'Domaines, catégories, puis cartes'
+  return 'Domaines, catégories, puis cartes'
+})
+
+const backLabel = computed(() => {
+  if (returnQuizId.value && level.value === 'cards') return '← Résultat du quizz'
+  if (level.value === 'cards') return `← ${currentDomain.value?.name || 'Domaine'}`
+  if (level.value === 'categories') return '← Flashcards'
+  return ''
+})
+
+const addLabel = computed(() => {
+  if (level.value === 'cards') return 'Nouvelle carte'
+  if (level.value === 'categories') return 'Nouvelle catégorie'
+  return 'Nouveau domaine'
+})
+
+const formTitle = computed(() => {
+  const editingLabel = Boolean(editing.value)
+  if (formKind.value === 'card') return editingLabel ? 'Modifier la carte' : 'Nouvelle carte'
+  if (formKind.value === 'category') return editingLabel ? 'Modifier la catégorie' : 'Nouvelle catégorie'
+  return editingLabel ? 'Modifier le domaine' : 'Nouveau domaine'
+})
+
+const deleteTitle = computed(() => {
+  const item = pendingDelete.value
+  if (!item) return ''
+  if (item.kind === 'domain') return 'Supprimer ce domaine ?'
+  if (item.kind === 'category') return 'Supprimer cette catégorie ?'
+  return 'Supprimer cette carte ?'
+})
+
+const deleteMessage = computed(() => {
+  const item = pendingDelete.value
+  if (!item) return ''
+  const name = item.record.name
+  if (item.kind === 'domain') {
+    return `« ${name} » sera retiré, avec ses catégories, ses cartes, ses révisions et ses quizz.`
+  }
+  if (item.kind === 'category') {
+    return `« ${name} » sera retirée, avec ses cartes et ses révisions.`
+  }
+  return `« ${name} » sera retirée.`
 })
 
 function hasText(value) {
@@ -95,6 +156,16 @@ function countLabel(count, singular, plural) {
   return `${n} ${n > 1 ? plural : singular}`
 }
 
+function quizRouteName() {
+  return String(route.name || '').startsWith('embed-') ? 'embed-flashcards-quiz' : 'flashcards-quiz'
+}
+
+function quizLabel(quiz) {
+  const domain = quiz.Domaines?.name || 'Domaine'
+  const category = quiz.Categories?.name
+  return `${domain}${category ? ` · ${category}` : ''} · ${quiz.position || ''}`
+}
+
 async function loadLibrary() {
   isLoading.value = true
   loadError.value = ''
@@ -103,6 +174,12 @@ async function loadLibrary() {
     domains.value = library.domains
     categories.value = library.categories
     cards.value = library.cards
+    const [due, quizzes] = await Promise.all([
+      countDueRevisions(library.domains.map((domain) => domain.id)),
+      listActiveQuizzes(),
+    ])
+    dueByDomain.value = due
+    activeQuizzes.value = quizzes
   } catch (err) {
     console.error(err)
     domains.value = []
@@ -116,6 +193,9 @@ async function loadLibrary() {
 
 function goTo(query) {
   flippedId.value = null
+  formKind.value = ''
+  editing.value = null
+  pendingDelete.value = null
   if (route.name) {
     router.push({ name: route.name, query })
     return
@@ -143,142 +223,298 @@ function goCategories() {
   goTo({ domaine: currentDomain.value.id })
 }
 
+function goBack() {
+  if (returnQuizId.value && level.value === 'cards') {
+    router.push({ name: quizRouteName(), query: { id: returnQuizId.value } })
+    return
+  }
+  if (level.value === 'cards') goCategories()
+  else goDomains()
+}
+
 function toggleCard(card) {
-  flippedId.value = flippedId.value === card.id ? null : card.id
+  const next = flippedId.value === card.id ? null : card.id
+  flippedId.value = next
+  if (focusCardId.value === card.id && !next) {
+    const query = { ...route.query }
+    delete query.carte
+    router.replace({ name: route.name, query })
+  }
 }
 
 function openQuiz() {
-  const quizName = String(route.name || '').startsWith('embed-') ? 'embed-flashcards-quiz' : 'flashcards-quiz'
   const query = {}
   if (currentDomain.value) query.domaine = currentDomain.value.id
   if (level.value === 'cards' && currentCategory.value) query.categorie = currentCategory.value.id
-  router.push({ name: quizName, query })
+  router.push({ name: quizRouteName(), query })
 }
 
-watch([domainId, categoryId], () => {
-  flippedId.value = null
+function resumeQuiz(id) {
+  router.push({ name: quizRouteName(), query: { id } })
+}
+
+function openCreate() {
+  pendingDelete.value = null
+  editing.value = null
+  formKind.value = level.value === 'cards' ? 'card' : level.value === 'categories' ? 'category' : 'domain'
+}
+
+function openEdit(kind, record) {
+  pendingDelete.value = null
+  editing.value = record
+  formKind.value = kind
+}
+
+function closeForm() {
+  formKind.value = ''
+  editing.value = null
+}
+
+async function submitForm(payload) {
+  if (saving.value) return
+  saving.value = true
+  actionError.value = ''
+  try {
+    if (formKind.value === 'domain') await saveDomain(payload, editing.value)
+    else if (formKind.value === 'category') await saveCategory(payload, editing.value, currentDomain.value.id)
+    else await saveCard(payload, editing.value, { domainId: currentDomain.value.id, categoryId: currentCategory.value.id })
+    closeForm()
+    await loadLibrary()
+  } catch (err) {
+    actionError.value = err.message || 'Enregistrement impossible.'
+  } finally {
+    saving.value = false
+  }
+}
+
+function askDelete(kind, record) {
+  closeForm()
+  pendingDelete.value = { kind, record }
+}
+
+async function confirmDelete() {
+  const pending = pendingDelete.value
+  if (!pending || saving.value) return
+  saving.value = true
+  actionError.value = ''
+  try {
+    if (pending.kind === 'domain') {
+      await deleteDomain(pending.record)
+      if (currentDomain.value?.id === pending.record.id) goDomains()
+    } else if (pending.kind === 'category') {
+      await deleteCategory(pending.record)
+      if (currentCategory.value?.id === pending.record.id) goCategories()
+    } else {
+      await deleteCard(pending.record)
+    }
+    pendingDelete.value = null
+    await loadLibrary()
+  } catch (err) {
+    actionError.value = err.message || 'Suppression impossible.'
+  } finally {
+    saving.value = false
+  }
+}
+
+watch(focusCardId, async (id) => {
+  if (!id) return
+  flippedId.value = id
+  await nextTick()
+  document.getElementById(`fc-card-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+})
+
+function onDeleteKey(event) {
+  if (event.key === 'Escape' && pendingDelete.value && !saving.value) pendingDelete.value = null
+}
+
+watch(pendingDelete, (value) => {
+  if (value) window.addEventListener('keydown', onDeleteKey)
+  else window.removeEventListener('keydown', onDeleteKey)
 })
 
 onMounted(() => {
   void loadLibrary()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onDeleteKey)
 })
 </script>
 
 <template>
   <div class="fc-page">
     <header class="fc-header">
-      <div class="fc-title-row">
-        <h1 class="fc-title">{{ pageTitle }}</h1>
-        <button type="button" class="fc-quiz-btn" @click="openQuiz">Quizz</button>
-      </div>
+      <button v-if="backLabel" type="button" class="fc-back" @click="goBack">{{ backLabel }}</button>
+      <h1 class="fc-title">{{ pageTitle }}</h1>
       <p class="fc-subtitle">{{ subtitle }}</p>
-      <nav class="fc-crumb" aria-label="Fil d’Ariane">
-        <button type="button" class="fc-crumb__btn" :class="{ 'is-current': level === 'domains' }" @click="goDomains">
-          Domaines
-        </button>
-        <template v-if="currentDomain">
-          <span class="fc-crumb__sep" aria-hidden="true">/</span>
-          <button
-            type="button"
-            class="fc-crumb__btn"
-            :class="{ 'is-current': level === 'categories' }"
-            @click="goCategories"
-          >
-            {{ currentDomain.name }}
-          </button>
-        </template>
-        <template v-if="level === 'cards' && currentCategory">
-          <span class="fc-crumb__sep" aria-hidden="true">/</span>
-          <span class="fc-crumb__current">{{ currentCategory.name }}</span>
-        </template>
-      </nav>
+      <div v-if="!isLoading && !loadError" class="fc-toolbar">
+        <button type="button" class="fc-primary" @click="openQuiz">Quizz</button>
+        <button type="button" class="fc-primary" @click="openCreate">{{ addLabel }}</button>
+      </div>
     </header>
 
     <p v-if="isLoading" class="fc-state">Chargement…</p>
     <p v-else-if="loadError" class="fc-error" role="alert">{{ loadError }}</p>
 
     <template v-else>
+      <section v-if="level === 'domains'" class="fc-home">
+        <div class="fc-home__block">
+          <h2>Quizz en cours</h2>
+          <p v-if="!activeQuizzes.length" class="fc-state">Aucun quizz en cours.</p>
+          <article v-for="quiz in activeQuizzes" :key="quiz.id" class="fc-quiz-row">
+            <p>{{ quizLabel(quiz) }}</p>
+            <button type="button" class="fc-primary" @click="resumeQuiz(quiz.id)">Reprendre</button>
+          </article>
+        </div>
+        <div class="fc-home__block">
+          <h2>À réviser</h2>
+          <p class="fc-home__total">{{ countLabel(dueTotal, 'carte', 'cartes') }} au total</p>
+          <ul>
+            <li v-for="domain in domains" :key="`due-${domain.id}`">
+              <button type="button" @click="openDomain(domain)">{{ domain.name }}</button>
+              <strong>{{ dueByDomain[domain.id] || 0 }}</strong>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <p v-if="actionError" class="fc-error" role="alert">{{ actionError }}</p>
+
+      <LibraryEntryForm
+        v-if="formKind"
+        :key="`${formKind}-${editing?.id || 'new'}`"
+        :title="formTitle"
+        :rich="formKind === 'card'"
+        :initial="editing"
+        :saving="saving"
+        @submit="submitForm"
+        @cancel="closeForm"
+      />
+
+      <div
+        v-if="pendingDelete"
+        class="fc-dialog-overlay"
+        @click.self="pendingDelete = null"
+        @keydown.escape="pendingDelete = null"
+      >
+        <div
+          class="fc-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="fc-delete-title"
+          aria-describedby="fc-delete-message"
+        >
+          <h2 id="fc-delete-title">{{ deleteTitle }}</h2>
+          <p id="fc-delete-message">{{ deleteMessage }}</p>
+          <div class="fc-dialog__actions">
+            <button type="button" class="fc-dialog__cancel" :disabled="saving" @click="pendingDelete = null">
+              Annuler
+            </button>
+            <button type="button" class="fc-dialog__confirm" :disabled="saving" @click="confirmDelete">
+              {{ saving ? 'Suppression…' : 'Supprimer' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div v-if="level === 'domains'" class="fc-grid">
         <p v-if="!domains.length" class="fc-state">Aucun domaine pour le moment.</p>
-        <button
-          v-for="domain in domains"
-          :key="domain.id"
-          type="button"
-          class="fc-tile"
-          @click="openDomain(domain)"
-        >
-          <span class="fc-tile__icon" aria-hidden="true">
-            <img v-if="domain.icon" :src="domain.icon" alt="" />
-            <span v-else>{{ initial(domain.name) }}</span>
-          </span>
-          <span class="fc-tile__body">
-            <span class="fc-tile__title">{{ domain.name }}</span>
-            <RichText v-if="hasText(domain.description)" class="fc-tile__desc" :html="domain.description" />
-            <span class="fc-tile__meta">
-              {{ countLabel(categoryCountByDomain.get(domain.id), 'catégorie', 'catégories') }}
-              ·
-              {{ countLabel(cardCountByDomain.get(domain.id), 'carte', 'cartes') }}
+        <article v-for="domain in domains" :key="domain.id" class="fc-tile">
+          <button type="button" class="fc-tile__open" @click="openDomain(domain)">
+            <span class="fc-tile__icon" aria-hidden="true">
+              <img v-if="domain.icon" :src="domain.icon" alt="" />
+              <span v-else>{{ initial(domain.name) }}</span>
             </span>
-          </span>
-        </button>
+            <span class="fc-tile__body">
+              <span class="fc-tile__title">{{ domain.name }}</span>
+              <RichText v-if="hasText(domain.description)" class="fc-tile__desc" :html="domain.description" />
+              <span class="fc-tile__meta">
+                {{ countLabel(categoryCountByDomain.get(domain.id), 'catégorie', 'catégories') }}
+                ·
+                {{ countLabel(cardCountByDomain.get(domain.id), 'carte', 'cartes') }}
+                ·
+                {{ countLabel(dueByDomain[domain.id] || 0, 'révision', 'révisions') }}
+              </span>
+            </span>
+          </button>
+          <div class="fc-tile__actions">
+            <button type="button" aria-label="Modifier" @click="openEdit('domain', domain)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
+            </button>
+            <button type="button" class="is-delete" aria-label="Supprimer" @click="askDelete('domain', domain)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </div>
+        </article>
       </div>
 
       <div v-else-if="level === 'categories'" class="fc-grid">
         <p v-if="!visibleCategories.length" class="fc-state">Aucune catégorie dans ce domaine.</p>
-        <button
-          v-for="category in visibleCategories"
-          :key="category.id"
-          type="button"
-          class="fc-tile"
-          @click="openCategory(category)"
-        >
-          <span class="fc-tile__icon" aria-hidden="true">
-            <img v-if="category.icon" :src="category.icon" alt="" />
-            <span v-else>{{ initial(category.name) }}</span>
-          </span>
-          <span class="fc-tile__body">
-            <span class="fc-tile__title">{{ category.name }}</span>
-            <RichText v-if="hasText(category.description)" class="fc-tile__desc" :html="category.description" />
-            <span class="fc-tile__meta">
-              {{ countLabel(cardCountByCategory.get(category.id), 'carte', 'cartes') }}
+        <article v-for="category in visibleCategories" :key="category.id" class="fc-tile">
+          <button type="button" class="fc-tile__open" @click="openCategory(category)">
+            <span class="fc-tile__icon" aria-hidden="true">
+              <img v-if="category.icon" :src="category.icon" alt="" />
+              <span v-else>{{ initial(category.name) }}</span>
             </span>
-          </span>
-        </button>
+            <span class="fc-tile__body">
+              <span class="fc-tile__title">{{ category.name }}</span>
+              <RichText v-if="hasText(category.description)" class="fc-tile__desc" :html="category.description" />
+              <span class="fc-tile__meta">
+                {{ countLabel(cardCountByCategory.get(category.id), 'carte', 'cartes') }}
+              </span>
+            </span>
+          </button>
+          <div class="fc-tile__actions">
+            <button type="button" aria-label="Modifier" @click="openEdit('category', category)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
+            </button>
+            <button type="button" class="is-delete" aria-label="Supprimer" @click="askDelete('category', category)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </div>
+        </article>
       </div>
 
       <div v-else class="fc-grid fc-grid--cards">
         <p v-if="!visibleCards.length" class="fc-state">Aucune carte dans cette catégorie.</p>
-        <button
+        <article
           v-for="card in visibleCards"
+          :id="`fc-card-${card.id}`"
           :key="card.id"
-          type="button"
-          class="fc-flip"
-          :class="{ 'is-flipped': flippedId === card.id }"
-          :aria-pressed="flippedId === card.id"
-          :aria-label="
-            flippedId === card.id
-              ? `Masquer le verso de « ${card.name} »`
-              : `Retourner « ${card.name} »`
-          "
-          @click="toggleCard(card)"
+          class="fc-card"
+          :class="{ 'is-focused': focusCardId === card.id }"
         >
-          <span class="fc-flip__inner">
-            <span class="fc-flip__face fc-flip__face--front">
-              <span v-if="card.icon" class="fc-flip__icon">
-                <img :src="card.icon" alt="" />
+          <button
+            type="button"
+            class="fc-flip"
+            :class="{ 'is-flipped': flippedId === card.id }"
+            :aria-pressed="flippedId === card.id"
+            :aria-label="flippedId === card.id ? `Masquer le verso de « ${card.name} »` : `Retourner « ${card.name} »`"
+            @click="toggleCard(card)"
+          >
+            <span class="fc-flip__inner">
+              <span class="fc-flip__face fc-flip__face--front">
+                <span v-if="card.icon" class="fc-flip__icon">
+                  <img :src="card.icon" alt="" />
+                </span>
+                <span class="fc-flip__name">{{ card.name }}</span>
+                <span class="fc-flip__hint">Recto</span>
               </span>
-              <span class="fc-flip__name">{{ card.name }}</span>
-              <span class="fc-flip__hint">Recto</span>
+              <span class="fc-flip__face fc-flip__face--back">
+                <span class="fc-flip__back-label">Verso</span>
+                <RichText class="fc-flip__answer" :html="hasText(card.description) ? card.description : 'Pas de description.'" />
+              </span>
             </span>
-            <span class="fc-flip__face fc-flip__face--back">
-              <span class="fc-flip__back-label">Verso</span>
-              <RichText
-                class="fc-flip__answer"
-                :html="hasText(card.description) ? card.description : 'Pas de description.'"
-              />
-            </span>
-          </span>
-        </button>
+          </button>
+          <div class="fc-tile__actions">
+            <button type="button" aria-label="Modifier" @click="openEdit('card', card)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" /></svg>
+            </button>
+            <button type="button" class="is-delete" aria-label="Supprimer" @click="askDelete('card', card)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18" /></svg>
+            </button>
+          </div>
+        </article>
       </div>
     </template>
   </div>
@@ -288,6 +524,7 @@ onMounted(() => {
 .fc-page {
   flex: 1;
   width: 100%;
+  max-width: none;
   padding: 1.5rem 1.25rem 2rem;
   box-sizing: border-box;
   display: flex;
@@ -296,101 +533,214 @@ onMounted(() => {
 }
 
 .fc-header {
-  margin-bottom: 1.1rem;
-}
-
-.fc-title-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  flex-direction: column;
+  align-items: stretch;
+  margin-bottom: 1.1rem;
+  text-align: center;
 }
 
-.fc-quiz-btn {
+.fc-back {
+  display: inline-block;
+  align-self: flex-start;
+  margin: 0 0 0.65rem;
+  padding: 0.25rem 0;
   border: none;
-  border-radius: 999px;
-  padding: 0.45rem 0.95rem;
+  background: transparent;
+  color: #6b4f7c;
   font: inherit;
-  font-weight: 800;
-  color: #fff;
-  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+  font-weight: 700;
+  font-size: 0.9rem;
   cursor: pointer;
 }
 
 .fc-title {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 2rem;
+  font-weight: 800;
+  color: #2c3e50;
+  letter-spacing: -0.5px;
+}
+
+.fc-subtitle {
+  margin: 0.5rem auto 0;
+  max-width: 40rem;
+  color: #6c757d;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+.fc-home {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  width: 100%;
+  margin-bottom: 1rem;
+}
+
+.fc-home__block {
+  border: 1px solid rgba(213, 181, 234, 0.4);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 0.9rem 1rem;
+}
+
+.fc-home__block h2,
+.fc-home__total {
+  margin: 0;
+  color: #2c3e50;
+}
+
+.fc-home__block h2 {
+  font-size: 1rem;
+}
+
+.fc-home__total,
+.fc-state {
+  color: #6c757d;
+  font-weight: 700;
+}
+
+.fc-home ul {
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.fc-home li,
+.fc-quiz-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.fc-home li button {
+  border: none;
+  background: transparent;
+  color: #6b4f7c;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0.15rem 0;
+}
+
+.fc-toolbar {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+}
+
+.fc-primary {
+  border: none;
+  border-radius: 999px;
+  padding: 0.45rem 0.9rem;
+  font: inherit;
+  font-weight: 800;
+  color: #fff;
+  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+  cursor: pointer;
+}
+
+.fc-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(44, 62, 80, 0.35);
+  backdrop-filter: blur(4px);
+}
+
+.fc-dialog {
+  width: 100%;
+  max-width: 30rem;
+  padding: 1.25rem;
+  box-sizing: border-box;
+  border-radius: 16px;
+  border: 1px solid rgba(213, 181, 234, 0.35);
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 12px 40px rgba(173, 129, 190, 0.2);
+}
+
+.fc-dialog h2 {
+  margin: 0;
+  font-size: 1.05rem;
   font-weight: 800;
   color: #ad81be;
 }
 
-.fc-subtitle {
-  margin: 0.3rem 0 0;
+.fc-dialog p {
+  margin: 0.65rem 0 1.1rem;
   color: #6c757d;
-  font-weight: 700;
+  font-size: 0.92rem;
+  line-height: 1.45;
 }
 
-.fc-crumb {
+.fc-dialog__actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-  margin-top: 0.75rem;
+  gap: 0.45rem;
 }
 
-.fc-crumb__btn,
-.fc-crumb__current {
-  border: none;
-  background: rgba(213, 181, 234, 0.18);
-  color: #6b4f7c;
+.fc-dialog__cancel,
+.fc-dialog__confirm {
+  flex: 1;
+  padding: 0.65rem 0.5rem;
+  border-radius: 12px;
   font: inherit;
-  font-size: 0.82rem;
   font-weight: 800;
-  border-radius: 999px;
-  padding: 0.28rem 0.7rem;
-}
-
-.fc-crumb__btn {
   cursor: pointer;
 }
 
-.fc-crumb__btn.is-current,
-.fc-crumb__current {
-  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+.fc-dialog__cancel {
+  border: 1px solid rgba(213, 181, 234, 0.45);
+  background: transparent;
+  color: #ad81be;
+}
+
+.fc-dialog__confirm {
+  border: none;
+  background: #c0392b;
   color: #fff;
 }
 
-.fc-crumb__sep {
-  color: #b9a4c4;
-  font-weight: 700;
-}
-
-.fc-state,
-.fc-error {
-  margin: 0.4rem 0 0;
-  font-weight: 700;
-}
-
-.fc-state {
-  color: #6c757d;
+.fc-dialog__cancel:disabled,
+.fc-dialog__confirm:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .fc-error {
   color: #c0392b;
+  font-weight: 700;
 }
 
 .fc-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16.5rem, 1fr));
   gap: 0.75rem;
+  width: 100%;
 }
 
-.fc-tile {
+.fc-tile,
+.fc-card {
+  position: relative;
+  min-width: 0;
+}
+
+.fc-tile__open {
   display: flex;
   align-items: flex-start;
   gap: 0.75rem;
   width: 100%;
-  padding: 0.85rem 0.9rem;
+  padding: 0.85rem 4.4rem 0.85rem 0.9rem;
   border-radius: 16px;
   border: 1px solid rgba(213, 181, 234, 0.4);
   border-left-width: 4px;
@@ -402,7 +752,7 @@ onMounted(() => {
   color: inherit;
 }
 
-.fc-tile:hover {
+.fc-tile__open:hover {
   background: rgba(255, 255, 255, 0.92);
 }
 
@@ -461,8 +811,44 @@ onMounted(() => {
   font-size: 0.78rem;
 }
 
+.fc-tile__actions {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  z-index: 2;
+  display: flex;
+  gap: 0.25rem;
+}
+
+.fc-tile__actions button {
+  width: 1.7rem;
+  height: 1.7rem;
+  padding: 0;
+  border: 1px solid rgba(213, 181, 234, 0.6);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #6b4f7c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fc-tile__actions button.is-delete {
+  color: #c0392b;
+}
+
+.fc-tile__actions svg {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
 .fc-grid--cards {
   grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
+}
+
+.fc-card.is-focused .fc-flip__face {
+  box-shadow: 0 0 0 3px rgba(173, 129, 190, 0.55);
 }
 
 .fc-flip {
@@ -495,7 +881,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
-  padding: 0.9rem;
+  padding: 1.7rem 0.9rem 0.9rem;
   box-sizing: border-box;
   border-radius: 16px;
   border: 1px solid rgba(213, 181, 234, 0.45);
@@ -542,20 +928,47 @@ onMounted(() => {
   word-break: break-word;
 }
 
-@media (prefers-color-scheme: dark) {
-  .fc-tile,
-  .fc-flip__face--front {
-    background: rgba(30, 25, 40, 0.72);
+@media (max-width: 800px) {
+  .fc-home {
+    grid-template-columns: 1fr;
   }
+}
 
+@media (prefers-color-scheme: dark) {
+  .fc-title,
+  .fc-home__block h2,
   .fc-tile__title,
   .fc-flip__name,
   .fc-flip__answer {
     color: #f0e8f8;
   }
 
+  .fc-dialog {
+    background: rgba(35, 30, 48, 0.96);
+    border-color: rgba(213, 181, 234, 0.2);
+  }
+
+  .fc-dialog p {
+    color: #adb5bd;
+  }
+
+  .fc-home__block,
+  .fc-tile__open,
+  .fc-flip__face--front,
+  .fc-tile__actions button {
+    background: rgba(30, 25, 40, 0.88);
+  }
+
   .fc-flip__face--back {
     background: linear-gradient(160deg, rgba(173, 129, 190, 0.35), rgba(30, 25, 40, 0.92));
+  }
+
+  .fc-tile__actions button {
+    color: #d5b5ea;
+  }
+
+  .fc-tile__actions button.is-delete {
+    color: #e07a72;
   }
 }
 </style>

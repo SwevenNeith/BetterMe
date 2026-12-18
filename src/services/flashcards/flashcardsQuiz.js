@@ -1,5 +1,5 @@
 import { supabaseFlashcards, flashcardsConfigured } from '../../lib/supabaseFlashcards.js'
-import { pickQuizCards } from '../../utils/flashcards/quizSelection.js'
+import { parseCardProgress, pickQuizCards } from '../../utils/flashcards/quizSelection.js'
 
 const SETUP_MESSAGE =
   'Le projet Flashcards n’est pas relié. Ajoute les variables VITE_FLASHCARDS_SUPABASE_URL et VITE_FLASHCARDS_SUPABASE_ANON_KEY, puis relance BetterMe.'
@@ -42,16 +42,53 @@ export async function listQuizCatalog() {
   }
 }
 
+function isQuizFinished(quiz) {
+  return parseCardProgress(quiz?.answer)?.done === true
+}
+
 /**
+ * Quizz encore jouables. Ceux déjà terminés sont retirés de la table,
+ * sauf celui encore affiché à l’écran (`keepId`).
+ * @param {string} [keepId]
  * @returns {Promise<object[]>}
  */
-export async function listActiveQuizzes() {
+export async function listActiveQuizzes(keepId = '') {
   const { data, error } = await client()
     .from('Quizz')
     .select('id, position, score, domain, category, answer, review, Domaines(name), Categories(name)')
     .order('id', { ascending: false })
   if (error) throw new Error(explain(error, 'lire les quizz en cours'))
-  return data ?? []
+  const rows = data ?? []
+  const finishedIds = rows
+    .filter((quiz) => isQuizFinished(quiz) && quiz.id !== keepId)
+    .map((quiz) => quiz.id)
+  if (finishedIds.length) {
+    const { error: deleteError } = await client().from('Quizz').delete().in('id', finishedIds)
+    if (deleteError) throw new Error(explain(deleteError, 'supprimer les quizz terminés'))
+  }
+  return rows.filter((quiz) => !isQuizFinished(quiz))
+}
+
+/**
+ * Cartes dont la date de révision (`due_date`) est atteinte ou dépassée.
+ * @param {string[]} domainIds
+ * @returns {Promise<Record<string, number>>}
+ */
+export async function countDueRevisions(domainIds) {
+  const today = new Date().toISOString()
+  const entries = await Promise.all(
+    domainIds.map(async (domainId) => {
+      const { count, error } = await client()
+        .from('Revision')
+        .select('flashcard, Flashcards!inner(domain)', { count: 'exact', head: true })
+        .eq('Flashcards.domain', domainId)
+        .not('due_date', 'is', null)
+        .lte('due_date', today)
+      if (error) throw new Error(explain(error, 'compter les révisions'))
+      return [domainId, count ?? 0]
+    }),
+  )
+  return Object.fromEntries(entries)
 }
 
 /**

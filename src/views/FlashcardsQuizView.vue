@@ -94,6 +94,28 @@ function goLibrary() {
   router.push({ name: libraryRouteName() })
 }
 
+async function goBack() {
+  if (phase.value === 'setup') {
+    goLibrary()
+    return
+  }
+  const leavingResults = phase.value === 'results'
+  leaveQuiz()
+  if (leavingResults) await refreshCatalog('')
+}
+
+function openMissedCard(card) {
+  router.push({
+    name: libraryRouteName(),
+    query: {
+      domaine: card.domain,
+      categorie: card.category,
+      carte: card.id,
+      retour: quizzId.value,
+    },
+  })
+}
+
 function resumeQuiz(id) {
   router.push({ name: route.name, query: { id } })
 }
@@ -105,11 +127,11 @@ function toggleCategory(id) {
   selectedCategoryIds.value = [...next]
 }
 
-async function refreshCatalog() {
+async function refreshCatalog(keepId = quizzQueryId.value) {
   catalogLoading.value = true
   catalogError.value = ''
   try {
-    const [catalog, quizzes] = await Promise.all([listQuizCatalog(), listActiveQuizzes()])
+    const [catalog, quizzes] = await Promise.all([listQuizCatalog(), listActiveQuizzes(keepId)])
     domains.value = catalog.domains
     categories.value = catalog.categories
     activeQuizzes.value = quizzes.filter((quiz) => quiz.id !== quizzQueryId.value)
@@ -332,10 +354,10 @@ onMounted(() => {
 <template>
   <div class="qz-page">
     <header class="qz-header">
-      <div class="qz-title-row">
-        <h1 class="qz-title">Quizz</h1>
-        <button type="button" class="qz-text-btn" @click="goLibrary">Bibliothèque</button>
-      </div>
+      <button type="button" class="qz-back" @click="goBack">
+        {{ phase === 'setup' ? '← Flashcards' : '← Quizz' }}
+      </button>
+      <h1 class="qz-title">Quizz</h1>
       <p class="qz-subtitle">
         Une carte vaut 1 point. Avec un nom, une image et une description, elle devient deux questions à 0,5 point.
       </p>
@@ -380,8 +402,21 @@ onMounted(() => {
         </fieldset>
 
         <label class="qz-field">
-          <span>Nombre de cartes : {{ questionCount }} <small>(maximum {{ QUIZ_QUESTION_LIMIT }})</small></span>
-          <input v-model.number="questionCount" type="range" min="1" :max="QUIZ_QUESTION_LIMIT" step="1" />
+          <span class="qz-range__label">
+            Nombre de cartes
+            <strong>{{ questionCount }}</strong>
+          </span>
+          <input
+            v-model.number="questionCount"
+            class="qz-range"
+            type="range"
+            min="1"
+            :max="QUIZ_QUESTION_LIMIT"
+            step="1"
+            :style="{ '--qz-fill': `${((questionCount - 1) / (QUIZ_QUESTION_LIMIT - 1)) * 100}%` }"
+            :aria-valuetext="`${questionCount} cartes`"
+          />
+          <span class="qz-range__scale"><span>1</span><span>{{ QUIZ_QUESTION_LIMIT }}</span></span>
         </label>
 
         <label class="qz-check qz-check--solo">
@@ -443,7 +478,6 @@ onMounted(() => {
       <button v-if="cardDone" type="button" class="qz-primary" @click="goNextCard">
         {{ cardIndex >= cards.length - 1 ? 'Voir le résultat' : 'Carte suivante' }}
       </button>
-      <button type="button" class="qz-text-btn" @click="leaveQuiz">Quitter et reprendre plus tard</button>
     </section>
 
     <section v-else-if="phase === 'results'" class="qz-results">
@@ -451,15 +485,17 @@ onMounted(() => {
       <h2>{{ missedCards.length ? 'Cartes à revoir' : 'Tout est juste' }}</h2>
       <ul v-if="missedCards.length" class="qz-missed">
         <li v-for="card in missedCards" :key="card.id">
-          <strong>{{ card.name }}</strong>
-          <RichText v-if="card.description" :html="card.description" />
+          <div>
+            <strong>{{ card.name }}</strong>
+            <RichText v-if="card.description" :html="card.description" />
+          </div>
+          <button type="button" class="qz-primary" @click="openMissedCard(card)">Voir la carte</button>
         </li>
       </ul>
       <p v-if="finishError" class="qz-error" role="alert">{{ finishError }}</p>
       <button type="button" class="qz-primary" :disabled="finishing" @click="completeQuiz">
         {{ finishing ? 'Enregistrement…' : 'Terminer et enregistrer' }}
       </button>
-      <button type="button" class="qz-text-btn" @click="leaveQuiz">Reprendre plus tard</button>
     </section>
   </div>
 </template>
@@ -468,11 +504,32 @@ onMounted(() => {
 .qz-page {
   flex: 1;
   width: 100%;
+  max-width: none;
   padding: 1.5rem 1.25rem 2.5rem;
   box-sizing: border-box;
 }
 
-.qz-title-row,
+.qz-header {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+  margin-bottom: 1rem;
+}
+
+.qz-back {
+  align-self: flex-start;
+  margin-bottom: 0.65rem;
+  padding: 0.25rem 0;
+  border: none;
+  background: transparent;
+  color: #6b4f7c;
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
 .qz-progress,
 .qz-resume__item {
   display: flex;
@@ -483,9 +540,10 @@ onMounted(() => {
 
 .qz-title {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 2rem;
   font-weight: 800;
-  color: #ad81be;
+  color: #2c3e50;
+  letter-spacing: -0.5px;
 }
 
 .qz-subtitle,
@@ -496,7 +554,8 @@ onMounted(() => {
 }
 
 .qz-subtitle {
-  margin: 0.35rem 0 0;
+  margin: 0.5rem auto 0;
+  max-width: 40rem;
 }
 
 .qz-error {
@@ -510,7 +569,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
-  max-width: 46rem;
+  width: 100%;
 }
 
 .qz-form,
@@ -534,7 +593,11 @@ onMounted(() => {
 .qz-check {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
   color: #2c3e50;
   font-weight: 800;
 }
@@ -550,19 +613,99 @@ onMounted(() => {
 }
 
 .qz-field select {
-  padding: 0.55rem 0.7rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.65rem 2.2rem 0.65rem 0.75rem;
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #ad81be 50%),
+    linear-gradient(135deg, #ad81be 50%, transparent 50%);
+  background-position:
+    calc(100% - 1.05rem) 50%,
+    calc(100% - 0.7rem) 50%;
+  background-size: 6px 6px, 6px 6px;
+  background-repeat: no-repeat;
 }
 
 .qz-checks {
   max-height: 12rem;
   overflow: auto;
-  padding: 0.45rem 0.7rem;
+  padding: 0.35rem 0.7rem;
+}
+
+.qz-range__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qz-range__label strong {
+  min-width: 2.2rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  text-align: center;
+  color: #fff;
+  background: linear-gradient(135deg, #d5b5ea, #ad81be);
+}
+
+.qz-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 0.45rem;
+  margin: 0.35rem 0 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ad81be var(--qz-fill), rgba(213, 181, 234, 0.45) var(--qz-fill));
+  cursor: pointer;
+}
+
+.qz-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 3px solid #ad81be;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(173, 129, 190, 0.35);
+  cursor: pointer;
+}
+
+.qz-range::-moz-range-track {
+  height: 0.45rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.qz-range::-moz-range-thumb {
+  width: 1.05rem;
+  height: 1.05rem;
+  border: 3px solid #ad81be;
+  border-radius: 50%;
+  background: #fff;
+  cursor: pointer;
+}
+
+.qz-range__scale {
+  display: flex;
+  justify-content: space-between;
+  color: #8d7b99;
+  font-size: 0.75rem;
+  font-weight: 800;
 }
 
 .qz-check {
   flex-direction: row;
   align-items: center;
+  gap: 0.55rem;
   font-weight: 700;
+}
+
+.qz-check input {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  accent-color: #ad81be;
 }
 
 .qz-check--solo {
@@ -654,8 +797,9 @@ onMounted(() => {
 
 .qz-choices {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
   gap: 0.6rem;
+  width: 100%;
 }
 
 .qz-choice {
@@ -703,25 +847,37 @@ onMounted(() => {
 }
 
 .qz-missed li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
   border-top: 1px solid rgba(213, 181, 234, 0.35);
   padding-top: 0.7rem;
 }
 
 @media (max-width: 720px) {
-  .qz-choices {
-    grid-template-columns: 1fr;
+  .qz-missed li {
+    flex-direction: column;
   }
 }
 
 @media (prefers-color-scheme: dark) {
+  .qz-title {
+    color: #f0e8f8;
+  }
+
   .qz-form,
   .qz-resume,
   .qz-card,
   .qz-results,
-  .qz-field select,
   .qz-checks,
   .qz-choice {
     background: rgba(30, 25, 40, 0.72);
+    color: #f0e8f8;
+  }
+
+  .qz-field select {
+    background-color: rgba(30, 25, 40, 0.72);
     color: #f0e8f8;
   }
 
