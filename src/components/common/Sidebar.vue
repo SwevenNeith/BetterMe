@@ -132,6 +132,12 @@ const dictionnaireLink = {
   icon: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="sidebar-svg-icon"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>`,
 }
 
+const flashcardsLink = {
+  name: 'Flashcards',
+  path: '/flashcards',
+  icon: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="sidebar-svg-icon"><rect x="3" y="5" width="14" height="14" rx="2"></rect><path d="M7 3h12a2 2 0 0 1 2 2v12"></path></svg>`,
+}
+
 const habitTrackerLink = {
   name: 'Habit Tracker',
   path: '/habit-tracker',
@@ -207,6 +213,7 @@ const isActive = (path) => {
   }
   if (path === '/notes') return route.path === path || route.path.startsWith('/notes/')
   if (path === '/dictionnaire') return route.path === path || route.path.startsWith('/dictionnaire/')
+  if (path === '/flashcards') return route.path === path || route.path.startsWith('/flashcards/')
   return route.path === path
 }
 
@@ -270,6 +277,7 @@ const defaultSidebarOrder = [
   SIDEBAR_ITEM_IDS.BATTERY,
   SIDEBAR_ITEM_IDS.NOTES,
   SIDEBAR_ITEM_IDS.DICTIONNAIRE,
+  SIDEBAR_ITEM_IDS.FLASHCARDS,
   SIDEBAR_ITEM_IDS.MENSTRUATION,
   SIDEBAR_ITEM_IDS.EXERCICES_GROUP,
 ]
@@ -292,6 +300,7 @@ const sidebarItemsById = {
   [SIDEBAR_ITEM_IDS.BATTERY]: batteryLink,
   [SIDEBAR_ITEM_IDS.NOTES]: notesLink,
   [SIDEBAR_ITEM_IDS.DICTIONNAIRE]: dictionnaireLink,
+  [SIDEBAR_ITEM_IDS.FLASHCARDS]: flashcardsLink,
   [SIDEBAR_ITEM_IDS.HABIT]: habitTrackerLink,
   [SIDEBAR_ITEM_IDS.MENSTRUATION]: menstruationLink,
   [SIDEBAR_ITEM_IDS.EXERCICES_GROUP]: exercicesGroup,

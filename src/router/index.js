@@ -39,6 +39,8 @@ const BatteryCatalogView = () => import('../views/BatteryCatalogView.vue')
 const BatteryHistoryView = () => import('../views/BatteryHistoryView.vue')
 const NotesView = () => import('../views/NotesView.vue')
 const DictionnaireView = () => import('../views/DictionnaireView.vue')
+const FlashcardsView = () => import('../views/FlashcardsView.vue')
+const FlashcardsQuizView = () => import('../views/FlashcardsQuizView.vue')
 const WorkspaceView = () => import('../views/WorkspaceView.vue')
 
 const CHUNK_RELOAD_KEY = 'betterme-chunk-reload'
@@ -250,6 +252,16 @@ function createAppChildRoutes(namePrefix = '') {
       path: 'dictionnaire',
       name: n('dictionnaire'),
       component: DictionnaireView,
+    },
+    {
+      path: 'flashcards',
+      name: n('flashcards'),
+      component: FlashcardsView,
+    },
+    {
+      path: 'flashcards/quizz',
+      name: n('flashcards-quiz'),
+      component: FlashcardsQuizView,
     },
     {
       path: 'habit-tracker',

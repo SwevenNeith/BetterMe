@@ -128,6 +128,12 @@ export const WORKSPACE_PAGE_OPTIONS = [
     icon: 'dictionnaire',
   },
   {
+    id: APP_PAGE_IDS.FLASHCARDS,
+    path: '/flashcards',
+    defaultLabel: 'Flashcards',
+    icon: 'flashcards',
+  },
+  {
     id: APP_PAGE_IDS.MENSTRUATION,
     path: '/menstruation',
     defaultLabel: 'Menstruation',
