@@ -11,7 +11,6 @@ import {
   listBatteryHistory,
   updateBatteryEntry,
 } from '../../services/battery/batteryDays.js'
-import { isHobbiesCategory } from '../../services/battery/batteryPlanToEdt.js'
 import { wouldCreateImplicationCycle } from '../../utils/battery/batteryImplications.js'
 import { ensureTimetableCategory } from '../../services/timetable/timetableEvents.js'
 import { deleteTimetableEvent } from '../../services/todo/todoTimetableLink.js'
@@ -289,6 +288,7 @@ function placeDraft(dayIso, start, payload) {
     activity,
     dayIso,
     dayIsos: [dayIso],
+    untimed: false,
     start: normalized,
     end: slotEndFromStart(normalized, duration) || '10:00',
     categoryName: categoryNameOf(activity) || chosenCategory || defaultCategoryName(),
@@ -316,49 +316,31 @@ function onDropColumn(dayIso, event) {
   placeDraft(dayIso, start || snapPlanStartFromOffset(y, HOUR_PX), payload)
 }
 
-async function onDropHobby(dayIso, event) {
+function placeUntimedDraft(dayIso, payload) {
+  if (!payload?.label || saving.value) return
+  const activity = payload.activityId
+    ? props.activities.find((item) => item.id === payload.activityId) || null
+    : null
+  const chosenCategory = String(payload.categoryName || customCategoryName.value || '').trim()
+  draft.value = {
+    label: payload.label,
+    activity,
+    dayIso,
+    dayIsos: [dayIso],
+    untimed: true,
+    start: '',
+    end: '',
+    categoryName: categoryNameOf(activity) || chosenCategory || defaultCategoryName(),
+  }
+  errorMessage.value = ''
+}
+
+function onDropUntimed(dayIso, event) {
   const payload = readDropPayload(event)
   dragging.value = false
   draggingPayload = null
   dropPreview.value = null
-  if (!payload?.label || saving.value || !props.userId) return
-  if (!payloadIsHobby(payload)) {
-    errorMessage.value = 'Seuls les hobbies se planifient sans horaire. Pour le reste, dépose l’activité sur un créneau.'
-    return
-  }
-  const already = hobbiesForDay(dayIso).some((entry) => {
-    if (payload.activityId) return entry.activity_id === payload.activityId
-    return String(entry.label || '').trim().toLowerCase() === payload.label.trim().toLowerCase()
-  })
-  if (already) {
-    errorMessage.value = `« ${payload.label} » est déjà prévu ce jour-là, sans horaire.`
-    return
-  }
-  const activity = payload.activityId
-    ? props.activities.find((item) => item.id === payload.activityId) || null
-    : null
-  saving.value = true
-  errorMessage.value = ''
-  try {
-    /** @type {Record<string, unknown>} */
-    const body = {
-      label: payload.label,
-      cost: activity?.default_cost ?? 1,
-      kind: BATTERY_ENTRY_KINDS.PLANNED,
-      activity_id: activity?.id || null,
-      priority: activity?.priority,
-    }
-    if (!activity?.category_id) body.category_name = 'Hobbies'
-    await addBatteryEntry(supabase, props.userId, dayIso, body)
-    useTimetableCacheStore().$patch({ isValid: false })
-    emit('planned', `« ${payload.label} » ajouté le ${dayLabelOf(dayIso)}, sans horaire.`)
-    await loadWeek()
-  } catch (err) {
-    console.error(err)
-    errorMessage.value = err?.message || 'Impossible de planifier ce hobby.'
-  } finally {
-    saving.value = false
-  }
+  placeUntimedDraft(dayIso, payload)
 }
 
 async function loadUsage() {
@@ -464,41 +446,36 @@ function implicationCount(entryId) {
   ).length
 }
 
-function categoryIsHobby(category) {
-  return isHobbiesCategory(category, props.categories)
-}
-
-function payloadIsHobby(payload) {
-  if (!payload) return false
-  if (payload.activityId) {
-    const activity = props.activities.find((item) => item.id === payload.activityId)
-    return categoryIsHobby(categoryOf(activity?.category_id))
-  }
-  return isHobbiesCategory({ name: payload.categoryName }, props.categories)
-}
-
-function isHobbyEntry(entry) {
-  const activity = entry.activity_id
-    ? props.activities.find((item) => item.id === entry.activity_id)
-    : null
-  if (categoryIsHobby(categoryOf(activity?.category_id))) return true
-  return categoryIsHobby(categoryOf(entry.edtCategoryId))
-}
-
-function hobbyColor(entry) {
+function untimedColor(entry) {
   const activity = props.activities.find((item) => item.id === entry.activity_id)
   return categoryOf(activity?.category_id)?.color || categoryOf(entry.edtCategoryId)?.color || ''
 }
 
-function hobbiesForDay(dayIso) {
+function untimedForDay(dayIso) {
   return plannedEntries.value.filter(
     (entry) =>
       entry.dayIso === dayIso &&
       !entry.implied_by_entry_id &&
       !entry.start &&
-      !entry.end &&
-      isHobbyEntry(entry),
+      !entry.end,
   )
+}
+
+function untimedChips(dayIso) {
+  const chips = untimedForDay(dayIso)
+  if (!draft.value?.untimed || !draftDayList().includes(dayIso)) return chips
+  if (draft.value.id && draft.value.dayIso === dayIso) return chips
+  if (hasSameUntimed(dayIso, draft.value)) return chips
+  return [...chips, { id: 'draft', label: draft.value.label, draft: true, activity_id: draft.value.activity?.id || null }]
+}
+
+function hasSameUntimed(dayIso, current) {
+  const label = String(current?.label || '').trim().toLowerCase()
+  return untimedForDay(dayIso).some((entry) => {
+    if (current.id && entry.id === current.id) return false
+    if (current.activity?.id && entry.activity_id === current.activity.id) return true
+    return String(entry.label || '').trim().toLowerCase() === label
+  })
 }
 
 function openBlock(block) {
@@ -511,12 +488,37 @@ function openBlock(block) {
     activity,
     dayIso: block.dayIso,
     dayIsos: [block.dayIso],
+    untimed: false,
     start: block.start,
     end: block.end,
     categoryName:
       categoryNameOf(activity) || categoryOf(block.edtCategoryId)?.name || defaultCategoryName(),
     sourceType: block.sourceType || null,
     sourceId: block.sourceId || null,
+  }
+  linkQuery.value = ''
+  confirmDelete.value = false
+  errorMessage.value = ''
+}
+
+function openUntimed(entry) {
+  if (!entry?.id || entry.draft) return
+  const activity = entry.activity_id
+    ? props.activities.find((item) => item.id === entry.activity_id) || null
+    : null
+  draft.value = {
+    id: entry.id,
+    label: entry.label,
+    activity,
+    dayIso: entry.dayIso,
+    dayIsos: [entry.dayIso],
+    untimed: true,
+    start: '',
+    end: '',
+    categoryName:
+      categoryNameOf(activity) || categoryOf(entry.edtCategoryId)?.name || defaultCategoryName(),
+    sourceType: entry.sourceType || null,
+    sourceId: entry.sourceId || null,
   }
   linkQuery.value = ''
   confirmDelete.value = false
@@ -837,8 +839,8 @@ async function removeImplication(entryId) {
   }
 }
 
-async function removeHobby(entry) {
-  if (!entry?.id || !props.userId || saving.value) return
+async function removeUntimed(entry) {
+  if (!entry?.id || entry.draft || !props.userId || saving.value) return
   saving.value = true
   errorMessage.value = ''
   try {
@@ -852,10 +854,21 @@ async function removeHobby(entry) {
     await loadWeek()
   } catch (err) {
     console.error(err)
-    errorMessage.value = err?.message || 'Impossible de retirer ce hobby.'
+    errorMessage.value = err?.message || 'Impossible de retirer cette activité.'
   } finally {
     saving.value = false
   }
+}
+
+async function saveUntimedExisting(current) {
+  const label = String(current.label || '').trim()
+  if (!label) {
+    errorMessage.value = 'Indique un libellé.'
+    return false
+  }
+  await updateBatteryEntry(supabase, props.userId, current.id, { label })
+  useTimetableCacheStore().$patch({ isValid: false })
+  return true
 }
 
 async function deletePlanned() {
@@ -885,16 +898,20 @@ async function deletePlanned() {
 async function confirmDraft() {
   const current = draft.value
   if (!current || !props.userId || saving.value) return
-  const slotError = validatePlannedSlot(current.start, current.end)
-  if (slotError) {
-    errorMessage.value = slotError
-    return
+  if (!current.untimed) {
+    const slotError = validatePlannedSlot(current.start, current.end)
+    if (slotError) {
+      errorMessage.value = slotError
+      return
+    }
   }
   saving.value = true
   errorMessage.value = ''
   try {
     if (current.id) {
-      const saved = await saveExisting(current, { reload: false })
+      const saved = current.untimed
+        ? await saveUntimedExisting(current)
+        : await saveExisting(current, { reload: false })
       if (!saved) return
     }
     const targets = current.id
@@ -907,8 +924,10 @@ async function confirmDraft() {
       kind: BATTERY_ENTRY_KINDS.PLANNED,
       activity_id: current.activity?.id || null,
       priority: current.activity?.priority,
-      planned_start: current.start,
-      planned_end: current.end,
+    }
+    if (!current.untimed) {
+      payload.planned_start = current.start
+      payload.planned_end = current.end
     }
     if (targets.length && !current.activity?.category_id) {
       const categoryName = String(current.categoryName || '').trim()
@@ -922,7 +941,8 @@ async function confirmDraft() {
     let skipped = 0
     let createdDay = ''
     for (const dayIso of targets) {
-      if (hasSameSlot(dayIso, current)) {
+      const duplicate = current.untimed ? hasSameUntimed(dayIso, current) : hasSameSlot(dayIso, current)
+      if (duplicate) {
         skipped += 1
         continue
       }
@@ -931,14 +951,18 @@ async function confirmDraft() {
       if (!createdDay) createdDay = dayIso
     }
     if (!current.id && created === 0) {
-      errorMessage.value = 'Ce créneau est déjà posé sur les jours choisis.'
+      errorMessage.value = current.untimed
+        ? 'Cette activité est déjà prévue, sans horaire, sur les jours choisis.'
+        : 'Ce créneau est déjà posé sur les jours choisis.'
       return
     }
     useTimetableCacheStore().$patch({ isValid: false })
-    const slot = `${current.start} – ${current.end}`
+    const slot = current.untimed ? 'sans horaire' : `${current.start} – ${current.end}`
     let message
     if (current.id) {
-      message = `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)} (${slot}).`
+      message = current.untimed
+        ? `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)}, sans horaire.`
+        : `« ${current.label} » mis à jour le ${dayLabelOf(current.dayIso)} (${slot}).`
       if (created > 0) {
         message += created > 1 ? ` Ajouté aussi sur ${created} jours.` : ' Ajouté aussi sur 1 jour.'
       }
@@ -1015,7 +1039,7 @@ watch(
         <div>
           <h2 id="week-plan-title" class="week-plan__title">Planifier ma semaine</h2>
           <p class="week-plan__sub">
-            Glisse une activité sur la grille : le créneau se cale à la demi-heure, jusqu’à 23h30. Tu pourras ensuite le poser sur plusieurs jours. Les hobbies se déposent sous le jour, sans horaire.
+            Glisse une activité sur la grille : le créneau se cale à la demi-heure, jusqu’à 23h30. Tu pourras ensuite le poser sur plusieurs jours. Sous le jour, dépose n’importe quelle activité sans horaire, puis coche les jours voulus.
           </p>
         </div>
         <button type="button" class="week-plan__close" aria-label="Fermer" @click="emit('close')">×</button>
@@ -1094,31 +1118,38 @@ watch(
           <div v-for="day in weekDays" :key="day.iso" class="week-plan__day-head">
             {{ day.label }}
           </div>
-          <div class="week-plan__hobby-label">Hobbies</div>
+          <div class="week-plan__hobby-label">Sans horaire</div>
           <div
             v-for="day in weekDays"
-            :key="`hobby-${day.iso}`"
+            :key="`untimed-${day.iso}`"
             class="week-plan__hobby"
             @dragover.prevent
-            @drop.prevent="onDropHobby(day.iso, $event)"
+            @drop.prevent="onDropUntimed(day.iso, $event)"
           >
             <span
-              v-for="hobby in hobbiesForDay(day.iso)"
-              :key="hobby.id"
+              v-for="entry in untimedChips(day.iso)"
+              :key="entry.id"
               class="week-plan__hobby-chip"
-              :style="paintVars(hobbyColor(hobby))"
+              :class="{ 'is-draft': entry.draft }"
+              :style="paintVars(entry.draft ? untimedColor({ activity_id: entry.activity_id, edtCategoryId: null }) : untimedColor(entry))"
+              :role="entry.draft ? undefined : 'button'"
+              :tabindex="entry.draft ? undefined : 0"
+              :title="entry.draft ? entry.label : `Modifier « ${entry.label} »`"
+              @click="openUntimed(entry)"
+              @keydown.enter.prevent="openUntimed(entry)"
             >
-              <span>{{ hobby.label }}</span>
+              <span>{{ entry.label }}</span>
               <button
+                v-if="!entry.draft"
                 type="button"
                 :disabled="saving"
-                :aria-label="`Retirer ${hobby.label}`"
-                @click="removeHobby(hobby)"
+                :aria-label="`Retirer ${entry.label}`"
+                @click.stop="removeUntimed(entry)"
               >
                 ×
               </button>
             </span>
-            <span v-if="!hobbiesForDay(day.iso).length" class="week-plan__hobby-hint">Sans horaire</span>
+            <span v-if="!untimedChips(day.iso).length" class="week-plan__hobby-hint">Déposer ici</span>
           </div>
           <div class="week-plan__hours">
             <div v-for="hour in hours" :key="hour" class="week-plan__hour" :style="{ height: `${HOUR_PX}px` }">
@@ -1210,7 +1241,7 @@ watch(
             <input id="plan-pop-name" v-model="draft.label" type="text" :disabled="saving" required />
           </div>
 
-          <div class="plan-pop__group">
+          <div v-if="!draft.untimed" class="plan-pop__group">
             <label>Créneau horaire</label>
             <div class="plan-pop__times">
               <input v-model="draft.start" type="time" aria-label="Début" :disabled="saving" required />
@@ -1218,11 +1249,18 @@ watch(
               <input v-model="draft.end" type="time" aria-label="Fin" :disabled="saving" required />
             </div>
           </div>
+          <p v-else class="plan-pop__hint">Sans horaire : l’activité est prévue pour la journée, sans créneau.</p>
 
           <div class="plan-pop__group">
             <label>Jours</label>
             <p class="plan-pop__hint">
-              <template v-if="draft.id">
+              <template v-if="draft.untimed && draft.id">
+                Coche d’autres jours pour ajouter cette activité, sans horaire.
+              </template>
+              <template v-else-if="draft.untimed">
+                Coche plusieurs jours pour poser cette activité partout, sans horaire.
+              </template>
+              <template v-else-if="draft.id">
                 Coche d’autres jours pour copier ce créneau, aux mêmes horaires.
               </template>
               <template v-else>
@@ -1618,6 +1656,7 @@ watch(
   line-height: 1.1;
   color: #8a6aa3;
   text-align: right;
+  white-space: normal;
 }
 
 .week-plan__hobby {
@@ -1656,6 +1695,13 @@ watch(
   padding: 0.05rem 0.15rem 0.05rem 0.4rem;
   font-size: 0.68rem;
   font-weight: 700;
+  cursor: pointer;
+}
+
+.week-plan__hobby-chip.is-draft {
+  cursor: default;
+  outline: 1px dashed var(--cat, #ad81be);
+  outline-offset: 1px;
 }
 
 .week-plan__hobby-chip > span {
