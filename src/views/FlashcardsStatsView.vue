@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import FlashcardsBackToTop from '../components/flashcards/FlashcardsBackToTop.vue'
 import { listFlashcardLibrary } from '../services/flashcards/flashcardsLibrary.js'
 import { listQuizCatalog } from '../services/flashcards/flashcardsQuiz.js'
 import { listQuizStats } from '../services/flashcards/flashcardsStats.js'
@@ -500,6 +501,7 @@ onMounted(() => {
         </article>
       </section>
     </template>
+    <FlashcardsBackToTop />
   </div>
 </template>
 

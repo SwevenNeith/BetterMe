@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import FlashcardsBackToTop from '../components/flashcards/FlashcardsBackToTop.vue'
 import LibraryEntryForm from '../components/flashcards/LibraryEntryForm.vue'
 import RichText from '../components/flashcards/RichText.vue'
 import { APP_PAGE_IDS } from '../constants/common/appPages.js'
@@ -556,6 +557,7 @@ onUnmounted(() => {
         </article>
       </div>
     </template>
+    <FlashcardsBackToTop />
   </div>
 </template>
 

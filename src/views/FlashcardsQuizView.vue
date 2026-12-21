@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import FlashcardsBackToTop from '../components/flashcards/FlashcardsBackToTop.vue'
 import RichText from '../components/flashcards/RichText.vue'
 import {
   countQuizScope,
@@ -652,6 +653,7 @@ onMounted(() => {
         </button>
       </div>
     </section>
+    <FlashcardsBackToTop />
   </div>
 </template>
 
