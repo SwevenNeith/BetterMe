@@ -1,11 +1,13 @@
 import { supabaseFlashcards, flashcardsConfigured } from '../../lib/supabaseFlashcards.js'
 import { nextRevision } from '../../utils/flashcards/quizMastery.js'
-import { parseCardProgress, pickQuizCards } from '../../utils/flashcards/quizSelection.js'
+import { cardFields, parseCardProgress, pickQuizCards, revisionOf, shuffle } from '../../utils/flashcards/quizSelection.js'
 
 const SETUP_MESSAGE =
   'Le projet Flashcards n’est pas relié. Ajoute les variables VITE_FLASHCARDS_SUPABASE_URL et VITE_FLASHCARDS_SUPABASE_ANON_KEY, puis relance BetterMe.'
 
-const CARD_SELECT = 'id, name, description, icon, category, domain, Categories(name), Revision(maitrise, due_date)'
+const CARD_SELECT =
+  'id, name, description, icon, category, domain, Categories(name), Domaines(name), Revision(maitrise, due_date)'
+const DAILY_QUIZ_SIZE = 20
 
 function client() {
   if (!flashcardsConfigured || !supabaseFlashcards) throw new Error(SETUP_MESSAGE)
@@ -60,7 +62,7 @@ function isQuizFinished(quiz) {
 export async function listActiveQuizzes(keepId = '') {
   const { data, error } = await client()
     .from('Quizz')
-    .select('id, position, score, domain, category, answer, review, Domaines(name), Categories(name)')
+    .select('id, position, score, domain, category, answer, review, questions100, Domaines(name), Categories(name)')
     .order('id', { ascending: false })
   if (error) throw new Error(explain(error, 'lire les quizz en cours'))
   const rows = data ?? []
@@ -122,10 +124,36 @@ export async function countQuizScope({ domainId, categoryIds = [] }) {
   }
 }
 
+async function listCards(filter) {
+  const pageSize = 1000
+  const rows = []
+  for (let from = 0; ; from += pageSize) {
+    let query = client().from('Flashcards').select(CARD_SELECT).range(from, from + pageSize - 1)
+    if (filter?.domainId) query = query.eq('domain', filter.domainId)
+    if (filter?.domainIds?.length) query = query.in('domain', filter.domainIds)
+    const { data, error } = await query
+    if (error) throw new Error(explain(error, 'charger les cartes'))
+    rows.push(...(data ?? []))
+    if (!data || data.length < pageSize) break
+  }
+  return rows
+}
+
 async function listDomainCards(domainId) {
-  const { data, error } = await client().from('Flashcards').select(CARD_SELECT).eq('domain', domainId)
-  if (error) throw new Error(explain(error, 'charger les cartes'))
-  return data ?? []
+  return listCards({ domainId })
+}
+
+/**
+ * Nombre total de cartes dont la révision est due.
+ */
+export async function countDueRevisionsTotal() {
+  const { count, error } = await client()
+    .from('Revision')
+    .select('flashcard', { count: 'exact', head: true })
+    .not('due_date', 'is', null)
+    .lte('due_date', todayIso())
+  if (error) throw new Error(explain(error, 'compter les révisions'))
+  return count ?? 0
 }
 
 /**
@@ -166,6 +194,42 @@ export async function startQuiz({ domainId, categoryIds = [], count, revisionsOn
   return { id: data.id, cards, pool }
 }
 
+/**
+ * Quizz du jour : jusqu’à 20 cartes dues, tous domaines confondus.
+ */
+export async function startDailyQuiz() {
+  const pool = await listCards()
+  const today = todayIso()
+  const due = pool.filter((card) => {
+    const dueDate = String(revisionOf(card)?.due_date || '').slice(0, 10)
+    return cardFields(card).length >= 2 && dueDate && dueDate <= today
+  })
+  const cards = shuffle(due).slice(0, DAILY_QUIZ_SIZE)
+  if (!cards.length) throw new Error('Aucune carte à réviser pour le moment.')
+
+  const { data, error } = await client()
+    .from('Quizz')
+    .insert([
+      {
+        domain: cards[0].domain || null,
+        category: null,
+        flashcards: cards.map((card) => card.id),
+        position: `1/${cards.length}`,
+        score: 0,
+        to_review: [],
+        answer: '',
+        options: false,
+        review: true,
+        questions100: true,
+      },
+    ])
+    .select('id')
+    .single()
+
+  if (error) throw new Error(explain(error, 'enregistrer le quizz du jour'))
+  return { id: data.id, cards, pool }
+}
+
 function parseIdList(value) {
   if (Array.isArray(value)) return value.map((id) => String(id)).filter(Boolean)
   if (typeof value !== 'string' || !value.trim()) return []
@@ -189,7 +253,7 @@ export async function loadQuiz(quizzId) {
   const db = client()
   const { data: quiz, error } = await db
     .from('Quizz')
-    .select('id, position, score, domain, category, flashcards, to_review, answer, review, Domaines(name), Categories(name)')
+    .select('id, position, score, domain, category, flashcards, to_review, answer, review, questions100, Domaines(name), Categories(name)')
     .eq('id', quizzId)
     .single()
   if (error) throw new Error(explain(error, 'reprendre le quizz'))
@@ -202,9 +266,8 @@ export async function loadQuiz(quizzId) {
 
   const byId = new Map((cards ?? []).map((card) => [card.id, card]))
   const ordered = ids.map((id) => byId.get(id)).filter(Boolean)
-  const domainId = ordered[0]?.domain || quiz.domain
-  const { data: pool, error: poolError } = await db.from('Flashcards').select(CARD_SELECT).eq('domain', domainId)
-  if (poolError) throw new Error(explain(poolError, 'charger les propositions'))
+  const domainIds = [...new Set(ordered.map((card) => card.domain).filter(Boolean))]
+  const pool = domainIds.length ? await listCards({ domainIds }) : ordered
 
   const position = String(quiz.position || '1/1').split('/')
   const index = Math.max(0, (parseInt(position[0], 10) || 1) - 1)

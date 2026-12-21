@@ -9,9 +9,11 @@ import {
   listQuizCatalog,
   loadQuiz,
   saveQuizProgress,
+  startDailyQuiz,
   startQuiz,
 } from '../services/flashcards/flashcardsQuiz.js'
-import { answersMatch, buildChoices, isCultureGeneraleDomain } from '../utils/flashcards/quizChoices.js'
+import { answersMatch, buildChoices, cashAnswerAllowed, isCultureGeneraleDomain } from '../utils/flashcards/quizChoices.js'
+import { markDailyQuizDone } from '../utils/flashcards/dailyQuiz.js'
 import { plainText } from '../utils/flashcards/sanitizeRichText.js'
 import {
   QUIZ_QUESTION_LIMIT,
@@ -73,12 +75,13 @@ const currentCard = computed(() => cards.value[cardIndex.value] || null)
 const promptPoints = computed(() => pointsPerPrompt(fieldsQueue.value.length))
 const maxScore = computed(() => cards.value.length)
 const quizDomainName = computed(() => {
-  const fromQuiz = quizMeta.value?.Domaines?.name
-  if (fromQuiz) return fromQuiz
-  const domainId = quizMeta.value?.domain || selectedDomainId.value
-  return domains.value.find((domain) => domain.id === domainId)?.name || ''
+  const card = currentCard.value
+  if (card?.Domaines?.name) return card.Domaines.name
+  const domainId = card?.domain || quizMeta.value?.domain || selectedDomainId.value
+  return domains.value.find((domain) => domain.id === domainId)?.name || quizMeta.value?.Domaines?.name || ''
 })
 const cultureQuiz = computed(() => isCultureGeneraleDomain(quizDomainName.value))
+const cashAllowed = computed(() => cashAnswerAllowed(currentCard.value, targetField.value))
 const cashExpected = computed(() => {
   const card = currentCard.value
   const field = targetField.value
@@ -102,7 +105,7 @@ function libraryRouteName() {
 }
 
 function quizLabel(quiz) {
-  const domain = quiz.Domaines?.name || 'Domaine'
+  const domain = quiz.questions100 ? 'Quizz du jour' : quiz.Domaines?.name || 'Domaine'
   const category = quiz.Categories?.name
   return `${domain}${category ? ` · ${category}` : ''} · ${quiz.position || ''}`
 }
@@ -190,11 +193,11 @@ function askNext() {
   answerMode.value = null
   cashAnswer.value = ''
   cashStatus.value = 'idle'
-  if (cultureQuiz.value && field && field !== 'icon') {
+  if (cultureQuiz.value && field && cashAnswerAllowed(card, field)) {
     choices.value = []
     return
   }
-  if (cultureQuiz.value && field === 'icon') answerMode.value = 'carre'
+  if (cultureQuiz.value && field) answerMode.value = 'carre'
   choices.value = field ? buildChoices(pool.value, card, field, 4) : []
 }
 
@@ -208,7 +211,7 @@ function clearAnswerMode() {
 
 function selectAnswerMode(mode) {
   if (!targetField.value || cardDone.value || busy.value) return
-  if (mode === 'cash' && targetField.value === 'icon') return
+  if (mode === 'cash' && !cashAnswerAllowed(currentCard.value, targetField.value)) return
   answerMode.value = mode
   cashAnswer.value = ''
   cashStatus.value = 'idle'
@@ -268,6 +271,22 @@ async function openPlay(id) {
   } catch (err) {
     phase.value = 'setup'
     playError.value = err.message || 'Impossible de reprendre le quizz.'
+  }
+}
+
+async function launchDaily() {
+  if (starting.value) return
+  starting.value = true
+  startError.value = ''
+  phase.value = 'loading'
+  try {
+    const started = await startDailyQuiz()
+    await router.replace({ name: route.name, query: { id: started.id } })
+  } catch (err) {
+    phase.value = 'setup'
+    startError.value = err.message || 'Impossible de lancer le quizz du jour.'
+  } finally {
+    starting.value = false
   }
 }
 
@@ -371,13 +390,14 @@ async function completeQuiz() {
   try {
     await finishQuiz({
       quizzId: quizzId.value,
-      domainId: quizMeta.value?.domain || selectedDomainId.value,
+      domainId: quizMeta.value?.domain || cards.value[0]?.domain || selectedDomainId.value,
       categoryId: quizMeta.value?.category || null,
       score: score.value,
       maxScore: maxScore.value,
       cards: cards.value,
       missedIds: missedIds.value,
     })
+    if (quizMeta.value?.questions100) markDailyQuizDone()
     quizzId.value = ''
     phase.value = 'setup'
     await router.replace({ name: route.name, query: {} })
@@ -409,6 +429,7 @@ watch(quizzQueryId, (id) => {
 
 onMounted(() => {
   void refreshCatalog()
+  if (!quizzQueryId.value && route.query.jour === '1') void launchDaily()
 })
 </script>
 
@@ -519,7 +540,7 @@ onMounted(() => {
           {{ promptForField(targetField) }}
           <span>{{ formatPoints(promptPoints) }} pt</span>
         </p>
-        <div v-if="cultureQuiz && !answerMode" class="qz-modes">
+        <div v-if="cultureQuiz && cashAllowed && !answerMode" class="qz-modes">
           <button type="button" class="qz-mode" @click="selectAnswerMode('cash')">
             <strong>Cash</strong>
             <span>Écrire la réponse</span>
@@ -563,7 +584,7 @@ onMounted(() => {
           </button>
         </div>
         <button
-          v-if="cultureQuiz && answerMode === 'carre' && targetField !== 'icon' && !busy"
+          v-if="cultureQuiz && cashAllowed && answerMode === 'carre' && !busy"
           type="button"
           class="qz-mode-back"
           @click="clearAnswerMode"

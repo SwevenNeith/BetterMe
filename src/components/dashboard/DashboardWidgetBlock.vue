@@ -15,6 +15,7 @@ const DashboardEmotionalCheckin = defineAsyncComponent(
 const DashboardComfortImages = defineAsyncComponent(() => import('./DashboardComfortImages.vue'))
 const DashboardWordOfTheDay = defineAsyncComponent(() => import('./DashboardWordOfTheDay.vue'))
 const DashboardTodayTodos = defineAsyncComponent(() => import('./DashboardTodayTodos.vue'))
+const DashboardFlashcards = defineAsyncComponent(() => import('./DashboardFlashcards.vue'))
 const DashboardHabitsAnnual = defineAsyncComponent(() => import('./DashboardHabitsAnnual.vue'))
 const DashboardNotesGraph = defineAsyncComponent(() => import('./DashboardNotesGraph.vue'))
 const DashboardDailyNote = defineAsyncComponent(() => import('./DashboardDailyNote.vue'))
@@ -133,6 +134,7 @@ const COLUMN_CLASS_BY_ID = {
   [IDS.TIMETABLE]: 'edt-column',
   [IDS.CHECKIN]: 'checkin-column',
   [IDS.DAILY_NOTE]: 'daily-note-column',
+  [IDS.FLASHCARDS]: 'flashcards-column right-column',
   [IDS.MENSTRUATION]: 'menstruation-column right-column',
   [IDS.FINANCES]: 'finances-column right-column',
   [IDS.HABITS]: 'habits-column',
@@ -304,6 +306,8 @@ function formatTimeShort(decimal) {
       :date-iso="dateIso"
     />
 
+    <DashboardFlashcards v-else-if="widgetId === IDS.FLASHCARDS" :user-id="userId" />
+
     <DashboardBatteryPlanned
       v-else-if="widgetId === IDS.BATTERY_PLANNED"
       :user-id="userId"
@@ -469,9 +473,16 @@ function formatTimeShort(decimal) {
 .daily-note-column,
 .pinned-note-column,
 .finances-column,
+.flashcards-column,
 .battery-column,
 .checkin-column {
   gap: 1rem;
+}
+
+.flashcards-column,
+.dashboard-widget-inner:has(.dash-flashcards) {
+  width: 100%;
+  align-self: stretch;
 }
 
 .column-title {

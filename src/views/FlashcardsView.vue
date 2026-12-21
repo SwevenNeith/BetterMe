@@ -15,6 +15,7 @@ import {
 } from '../services/flashcards/flashcardsAdmin.js'
 import { listFlashcardLibrary } from '../services/flashcards/flashcardsLibrary.js'
 import { countDueRevisions, listActiveQuizzes } from '../services/flashcards/flashcardsQuiz.js'
+import { dailyQuizDoneToday } from '../utils/flashcards/dailyQuiz.js'
 
 const { pageTitle } = usePageDisplayLabel(APP_PAGE_IDS.FLASHCARDS, undefined, {
   setDocumentTitle: true,
@@ -30,6 +31,7 @@ const domains = ref([])
 const categories = ref([])
 const cards = ref([])
 const dueByDomain = ref({})
+const dailyDone = ref(false)
 const activeQuizzes = ref([])
 const flippedId = ref(null)
 const formKind = ref('')
@@ -161,9 +163,13 @@ function quizRouteName() {
 }
 
 function quizLabel(quiz) {
-  const domain = quiz.Domaines?.name || 'Domaine'
-  const category = quiz.Categories?.name
+  const domain = quiz.questions100 ? 'Quizz du jour' : quiz.Domaines?.name || 'Domaine'
+  const category = quiz.questions100 ? '' : quiz.Categories?.name
   return `${domain}${category ? ` · ${category}` : ''} · ${quiz.position || ''}`
+}
+
+function openDailyQuiz() {
+  router.push({ name: quizRouteName(), query: { jour: '1' } })
 }
 
 async function loadLibrary() {
@@ -179,6 +185,7 @@ async function loadLibrary() {
       listActiveQuizzes(),
     ])
     dueByDomain.value = due
+    dailyDone.value = dailyQuizDoneToday()
     activeQuizzes.value = quizzes
   } catch (err) {
     console.error(err)
@@ -349,6 +356,9 @@ onUnmounted(() => {
       <p class="fc-subtitle">{{ subtitle }}</p>
       <div v-if="!isLoading && !loadError" class="fc-toolbar">
         <button type="button" class="fc-primary" @click="openQuiz">Quizz</button>
+        <button v-if="level === 'domains'" type="button" class="fc-primary" @click="openDailyQuiz">
+          Quizz du jour
+        </button>
         <button type="button" class="fc-primary" @click="openCreate">{{ addLabel }}</button>
       </div>
     </header>
@@ -369,6 +379,7 @@ onUnmounted(() => {
         <div class="fc-home__block">
           <h2>À réviser</h2>
           <p class="fc-home__total">{{ countLabel(dueTotal, 'carte', 'cartes') }} au total</p>
+          <p v-if="dailyDone" class="fc-home__done">Quizz du jour fait</p>
           <ul>
             <li v-for="domain in domains" :key="`due-${domain.id}`">
               <button type="button" @click="openDomain(domain)">{{ domain.name }}</button>
@@ -432,8 +443,6 @@ onUnmounted(() => {
                 {{ countLabel(categoryCountByDomain.get(domain.id), 'catégorie', 'catégories') }}
                 ·
                 {{ countLabel(cardCountByDomain.get(domain.id), 'carte', 'cartes') }}
-                ·
-                {{ countLabel(dueByDomain[domain.id] || 0, 'révision', 'révisions') }}
               </span>
             </span>
           </button>
@@ -589,6 +598,12 @@ onUnmounted(() => {
 .fc-home__total {
   margin: 0;
   color: #2c3e50;
+}
+
+.fc-home__done {
+  margin: 0;
+  color: #2e8b57;
+  font-weight: 800;
 }
 
 .fc-home__block h2 {

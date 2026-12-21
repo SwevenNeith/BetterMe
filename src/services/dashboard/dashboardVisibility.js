@@ -130,8 +130,10 @@ export function normalizeMobileGroups(rawGroups, mobileOrder, extraIds = new Set
 
   if (!Array.isArray(rawGroups) || !rawGroups.length) {
     return upgradeMobileOrderPreferences(
-      upgradeDailyNoteFinancesPage(
-        upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(createDefaultMobileGroups(order))),
+      upgradeDailyNoteFlashcardsPage(
+        upgradeDailyNoteFinancesPage(
+          upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(createDefaultMobileGroups(order))),
+        ),
       ),
     )
   }
@@ -181,8 +183,10 @@ export function normalizeMobileGroups(rawGroups, mobileOrder, extraIds = new Set
 
   if (!groups.length) {
     return upgradeMobileOrderPreferences(
-      upgradeDailyNoteFinancesPage(
-        upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(createDefaultMobileGroups(order))),
+      upgradeDailyNoteFlashcardsPage(
+        upgradeDailyNoteFinancesPage(
+          upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(createDefaultMobileGroups(order))),
+        ),
       ),
     )
   }
@@ -198,8 +202,10 @@ export function normalizeMobileGroups(rawGroups, mobileOrder, extraIds = new Set
   }
 
   return upgradeMobileOrderPreferences(
-    upgradeDailyNoteFinancesPage(
-      upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(groups)),
+    upgradeDailyNoteFlashcardsPage(
+      upgradeDailyNoteFinancesPage(
+        upgradeTimetableReadingPage(upgradeLegacyDefaultFirstPage(groups)),
+      ),
     ),
   )
 }
@@ -261,6 +267,59 @@ function upgradeMobileOrderPreferences(groups) {
 
 function syncMobileFromGroups(groups, extraIds = new Set()) {
   return pinComfortFirstInMobileOrder(groups.flat(), extraIds)
+}
+
+/**
+ * Place Flashcards juste sous la note du jour (même page mobile).
+ * @param {string[][]} groups
+ * @returns {string[][]}
+ */
+function upgradeDailyNoteFlashcardsPage(groups) {
+  const dailyId = DASHBOARD_WIDGET_IDS.DAILY_NOTE
+  const flashcardsId = DASHBOARD_WIDGET_IDS.FLASHCARDS
+  const next = groups.map((group) => [...group])
+  const flashcardsAloneIndex = next.findIndex(
+    (group) => group.length === 1 && group[0] === flashcardsId,
+  )
+  const dailyGroupIndex = next.findIndex(
+    (group) => group.includes(dailyId) && !group.includes(flashcardsId),
+  )
+
+  if (flashcardsAloneIndex >= 0 && dailyGroupIndex >= 0) {
+    const dailyPos = next[dailyGroupIndex].indexOf(dailyId)
+    next[dailyGroupIndex] = [
+      ...next[dailyGroupIndex].slice(0, dailyPos + 1),
+      flashcardsId,
+      ...next[dailyGroupIndex].slice(dailyPos + 1),
+    ]
+    next.splice(flashcardsAloneIndex, 1)
+  }
+
+  return next
+}
+
+/**
+ * Ancien défaut : Flashcards dans la colonne gauche, juste après TODO.
+ * @param {{ left: string[], right: string[] }} desktop
+ */
+function upgradeFlashcardsBesideDailyNote(desktop) {
+  const flashcardsId = DASHBOARD_WIDGET_IDS.FLASHCARDS
+  const dailyId = DASHBOARD_WIDGET_IDS.DAILY_NOTE
+  const todoId = DASHBOARD_WIDGET_IDS.TODO
+  const plannedId = DASHBOARD_WIDGET_IDS.BATTERY_PLANNED
+  const flashIdx = desktop.left.indexOf(flashcardsId)
+  if (flashIdx < 0) return
+
+  const todoIdx = desktop.left.indexOf(todoId)
+  const plannedIdx = desktop.left.indexOf(plannedId)
+  const afterTodo = todoIdx < 0 || flashIdx === todoIdx + 1
+  const beforePlanned = plannedIdx < 0 || flashIdx === plannedIdx - 1
+  if (!afterTodo || !beforePlanned) return
+
+  desktop.left.splice(flashIdx, 1)
+  const dailyIdx = desktop.right.indexOf(dailyId)
+  if (dailyIdx >= 0) desktop.right.splice(dailyIdx + 1, 0, flashcardsId)
+  else desktop.right.unshift(flashcardsId)
 }
 
 /**
@@ -483,6 +542,8 @@ export function normalizeDashboardLayout(rawLayout, extraWidgetIds = []) {
     )
     claimed.add(widget.id)
   }
+
+  upgradeFlashcardsBesideDailyNote(desktop)
 
   for (const pinId of extraIds) {
     if (claimed.has(pinId)) continue

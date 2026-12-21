@@ -41,6 +41,19 @@ export function isCultureGeneraleDomain(name) {
   return normalize(String(name || '')) === 'culture generale'
 }
 
+export const CASH_DESCRIPTION_MAX = 50
+
+/**
+ * Cash seulement si la réponse peut se retenir : pas une image, pas un paragraphe.
+ * @param {object | null | undefined} card
+ * @param {'name' | 'icon' | 'description' | null | undefined} field
+ */
+export function cashAnswerAllowed(card, field) {
+  if (!card || !field || field === 'icon') return false
+  if (field !== 'description') return true
+  return plainText(String(card.description ?? '')).length <= CASH_DESCRIPTION_MAX
+}
+
 function stemFrenchThemeHeadMorph(word) {
   if (!word || word.length < 2) return word
   if (word.length >= 6 && word.endsWith('aux')) return `${word.slice(0, -3)}al`
