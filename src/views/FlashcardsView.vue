@@ -43,6 +43,7 @@ const domainId = computed(() => String(route.query.domaine || ''))
 const categoryId = computed(() => String(route.query.categorie || ''))
 const focusCardId = computed(() => String(route.query.carte || ''))
 const returnQuizId = computed(() => String(route.query.retour || ''))
+const returnStats = computed(() => String(route.query.stats || '') === '1')
 
 const currentDomain = computed(() => domains.value.find((item) => item.id === domainId.value) || null)
 const currentCategory = computed(
@@ -104,6 +105,7 @@ const subtitle = computed(() => {
 })
 
 const backLabel = computed(() => {
+  if (returnStats.value && level.value === 'cards') return '← Statistiques'
   if (returnQuizId.value && level.value === 'cards') return '← Résultat du quizz'
   if (level.value === 'cards') return `← ${currentDomain.value?.name || 'Domaine'}`
   if (level.value === 'categories') return '← Flashcards'
@@ -162,6 +164,10 @@ function quizRouteName() {
   return String(route.name || '').startsWith('embed-') ? 'embed-flashcards-quiz' : 'flashcards-quiz'
 }
 
+function statsRouteName() {
+  return String(route.name || '').startsWith('embed-') ? 'embed-flashcards-stats' : 'flashcards-stats'
+}
+
 function quizLabel(quiz) {
   const domain = quiz.questions100 ? 'Quizz du jour' : quiz.Domaines?.name || 'Domaine'
   const category = quiz.questions100 ? '' : quiz.Categories?.name
@@ -170,6 +176,13 @@ function quizLabel(quiz) {
 
 function openDailyQuiz() {
   router.push({ name: quizRouteName(), query: { jour: '1' } })
+}
+
+function openStats() {
+  const query = {}
+  if (domainId.value) query.domaine = domainId.value
+  if (categoryId.value) query.categorie = categoryId.value
+  router.push({ name: statsRouteName(), query })
 }
 
 async function loadLibrary() {
@@ -182,7 +195,7 @@ async function loadLibrary() {
     cards.value = library.cards
     const [due, quizzes] = await Promise.all([
       countDueRevisions(library.domains.map((domain) => domain.id)),
-      listActiveQuizzes(),
+      listActiveQuizzes(returnQuizId.value),
     ])
     dueByDomain.value = due
     dailyDone.value = dailyQuizDoneToday()
@@ -231,6 +244,17 @@ function goCategories() {
 }
 
 function goBack() {
+  if (returnStats.value && level.value === 'cards') {
+    const query = {}
+    if (route.query.statsDomaine) query.domaine = String(route.query.statsDomaine)
+    if (route.query.statsCategorie) query.categorie = String(route.query.statsCategorie)
+    if (route.query.du) query.du = String(route.query.du)
+    if (route.query.au) query.au = String(route.query.au)
+    if (route.query.jour) query.jour = String(route.query.jour)
+    if (route.query.vue) query.vue = String(route.query.vue)
+    router.push({ name: statsRouteName(), query })
+    return
+  }
   if (returnQuizId.value && level.value === 'cards') {
     router.push({ name: quizRouteName(), query: { id: returnQuizId.value } })
     return
@@ -323,8 +347,8 @@ async function confirmDelete() {
   }
 }
 
-watch(focusCardId, async (id) => {
-  if (!id) return
+watch([focusCardId, isLoading], async ([id, loading]) => {
+  if (!id || loading) return
   flippedId.value = id
   await nextTick()
   document.getElementById(`fc-card-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -359,7 +383,10 @@ onUnmounted(() => {
         <button v-if="level === 'domains'" type="button" class="fc-primary" @click="openDailyQuiz">
           Quizz du jour
         </button>
-        <button type="button" class="fc-primary" @click="openCreate">{{ addLabel }}</button>
+        <button type="button" class="fc-primary" @click="openStats">Statistiques</button>
+        <button v-if="level !== 'domains'" type="button" class="fc-primary" @click="openCreate">
+          {{ addLabel }}
+        </button>
       </div>
     </header>
 
@@ -388,6 +415,9 @@ onUnmounted(() => {
           </ul>
         </div>
       </section>
+      <div v-if="level === 'domains'" class="fc-home-create">
+        <button type="button" class="fc-primary" @click="openCreate">Nouveau domaine</button>
+      </div>
 
       <p v-if="actionError" class="fc-error" role="alert">{{ actionError }}</p>
 
@@ -584,6 +614,12 @@ onUnmounted(() => {
   grid-template-columns: 1fr 1fr;
   gap: 0.75rem;
   width: 100%;
+  margin-bottom: 0.75rem;
+}
+
+.fc-home-create {
+  display: flex;
+  justify-content: flex-end;
   margin-bottom: 1rem;
 }
 
@@ -867,6 +903,8 @@ onUnmounted(() => {
 }
 
 .fc-flip {
+  display: block;
+  width: 100%;
   height: 11.5rem;
   padding: 0;
   border: none;

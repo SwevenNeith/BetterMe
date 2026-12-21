@@ -55,7 +55,7 @@ function isQuizFinished(quiz) {
 
 /**
  * Quizz encore jouables. Ceux déjà terminés sont retirés de la table,
- * sauf celui encore affiché à l’écran (`keepId`).
+ * sauf celui encore affiché à l’écran ou ouvert depuis une carte à revoir (`keepId`).
  * @param {string} [keepId]
  * @returns {Promise<object[]>}
  */

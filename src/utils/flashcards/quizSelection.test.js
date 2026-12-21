@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cardFields, pickQuizCards, pointsPerPrompt } from './quizSelection.js'
+import { cardFields, pickQuizCards, pointsPerPrompt, quizFieldQueue } from './quizSelection.js'
 
 test('une carte à trois champs vaut deux questions de 0,5', () => {
   assert.equal(pointsPerPrompt(3), 0.5)
   assert.equal(pointsPerPrompt(2), 1)
   assert.equal(pointsPerPrompt(1), 0)
+})
+
+test('en Culture Générale, le titre est montré et jamais demandé', () => {
+  const card = {
+    name: 'Niue',
+    icon: 'https://example.test/niue.png',
+    description: 'Alofi',
+  }
+  for (let i = 0; i < 12; i += 1) {
+    const queue = quizFieldQueue(card, { culture: true })
+    assert.equal(queue[0], 'name')
+    assert.deepEqual(queue.slice(1).sort(), ['description', 'icon'])
+  }
+  assert.deepEqual(quizFieldQueue({ name: 'Niue', description: 'Alofi' }, { culture: true }), [
+    'name',
+    'description',
+  ])
 })
 
 test('le nom, l’image et la description comptent comme champs jouables', () => {

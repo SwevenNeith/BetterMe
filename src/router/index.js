@@ -41,6 +41,7 @@ const NotesView = () => import('../views/NotesView.vue')
 const DictionnaireView = () => import('../views/DictionnaireView.vue')
 const FlashcardsView = () => import('../views/FlashcardsView.vue')
 const FlashcardsQuizView = () => import('../views/FlashcardsQuizView.vue')
+const FlashcardsStatsView = () => import('../views/FlashcardsStatsView.vue')
 const WorkspaceView = () => import('../views/WorkspaceView.vue')
 
 const CHUNK_RELOAD_KEY = 'betterme-chunk-reload'
@@ -262,6 +263,11 @@ function createAppChildRoutes(namePrefix = '') {
       path: 'flashcards/quizz',
       name: n('flashcards-quiz'),
       component: FlashcardsQuizView,
+    },
+    {
+      path: 'flashcards/statistiques',
+      name: n('flashcards-stats'),
+      component: FlashcardsStatsView,
     },
     {
       path: 'habit-tracker',

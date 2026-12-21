@@ -24,6 +24,21 @@ export function cardFields(card) {
 }
 
 /**
+ * Ordre des faces d’une carte. En Culture Générale, le titre est toujours montré :
+ * on demande seulement la description et/ou l’image.
+ * @param {object} card
+ * @param {{ culture?: boolean }} [options]
+ * @returns {Array<'name' | 'icon' | 'description'>}
+ */
+export function quizFieldQueue(card, { culture = false } = {}) {
+  const fields = cardFields(card)
+  if (!culture) return shuffle(fields)
+  const prompts = fields.filter((field) => field !== 'name')
+  if (fields.includes('name') && prompts.length) return ['name', ...shuffle(prompts)]
+  return shuffle(fields)
+}
+
+/**
  * Une carte vaut 1 point, partagé entre les questions qu’elle produit.
  * 3 champs → 2 questions à 0,5. 2 champs → 1 question à 1.
  * @param {number} fieldCount

@@ -23,6 +23,18 @@ function explainReadError(error) {
   return msg || 'Impossible de charger les flashcards.'
 }
 
+async function listAll(table, columns) {
+  const pageSize = 1000
+  const rows = []
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabaseFlashcards.from(table).select(columns).range(from, from + pageSize - 1)
+    if (error) throw new Error(explainReadError(error))
+    rows.push(...(data ?? []))
+    if (!data || data.length < pageSize) break
+  }
+  return rows
+}
+
 /**
  * @returns {Promise<{ domains: object[], categories: object[], cards: object[] }>}
  */
@@ -31,18 +43,15 @@ export async function listFlashcardLibrary() {
     throw new Error(SETUP_MESSAGE)
   }
 
-  const [domainsResult, categoriesResult, cardsResult] = await Promise.all([
-    supabaseFlashcards.from('Domaines').select('id, name, description, icon'),
-    supabaseFlashcards.from('Categories').select('id, name, description, icon, domain'),
-    supabaseFlashcards.from('Flashcards').select('id, name, description, icon, category, domain'),
+  const [domains, categories, cards] = await Promise.all([
+    listAll('Domaines', 'id, name, description, icon'),
+    listAll('Categories', 'id, name, description, icon, domain'),
+    listAll('Flashcards', 'id, name, description, icon, category, domain'),
   ])
 
-  const failed = [domainsResult, categoriesResult, cardsResult].find((result) => result.error)
-  if (failed?.error) throw new Error(explainReadError(failed.error))
-
   return {
-    domains: (domainsResult.data ?? []).slice().sort(byFrenchName),
-    categories: (categoriesResult.data ?? []).slice().sort(byFrenchName),
-    cards: (cardsResult.data ?? []).slice().sort(byFrenchName),
+    domains: domains.slice().sort(byFrenchName),
+    categories: categories.slice().sort(byFrenchName),
+    cards: cards.slice().sort(byFrenchName),
   }
 }

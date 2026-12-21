@@ -3340,14 +3340,12 @@ const getPositionedEventsForDay = (dayIdx) => {
 <style scoped>
 .timetable-wrapper {
   position: relative;
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   padding: 0 2rem 2.5rem;
   background-color: #f9f6fd;
-  min-height: 100%;
-  overflow-x: clip;
-  overflow-y: visible;
+  overflow: clip;
   box-sizing: border-box;
 }
 

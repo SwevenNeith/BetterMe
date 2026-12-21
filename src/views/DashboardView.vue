@@ -724,7 +724,7 @@ const onCancelEmotionalCheckin = () => {
 <style scoped>
 .dashboard-wrapper {
   position: relative;
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -734,7 +734,6 @@ const onCancelEmotionalCheckin = () => {
   margin: 0;
   padding: 1.5rem 1.25rem 3rem;
   box-sizing: border-box;
-  min-height: 100%;
   overflow-x: clip;
   overflow-y: visible;
   gap: 2rem;
