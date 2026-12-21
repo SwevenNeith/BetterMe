@@ -11,7 +11,8 @@ import {
   saveQuizProgress,
   startQuiz,
 } from '../services/flashcards/flashcardsQuiz.js'
-import { buildChoices } from '../utils/flashcards/quizChoices.js'
+import { answersMatch, buildChoices, isCultureGeneraleDomain } from '../utils/flashcards/quizChoices.js'
+import { plainText } from '../utils/flashcards/sanitizeRichText.js'
 import {
   QUIZ_QUESTION_LIMIT,
   cardFields,
@@ -54,6 +55,9 @@ const targetField = ref(null)
 const choices = ref([])
 const showFeedback = ref(false)
 const selectedChoice = ref(null)
+const answerMode = ref(null)
+const cashAnswer = ref('')
+const cashStatus = ref('idle')
 const busy = ref(false)
 const cardDone = ref(false)
 const finishing = ref(false)
@@ -68,6 +72,19 @@ const domainCategories = computed(() =>
 const currentCard = computed(() => cards.value[cardIndex.value] || null)
 const promptPoints = computed(() => pointsPerPrompt(fieldsQueue.value.length))
 const maxScore = computed(() => cards.value.length)
+const quizDomainName = computed(() => {
+  const fromQuiz = quizMeta.value?.Domaines?.name
+  if (fromQuiz) return fromQuiz
+  const domainId = quizMeta.value?.domain || selectedDomainId.value
+  return domains.value.find((domain) => domain.id === domainId)?.name || ''
+})
+const cultureQuiz = computed(() => isCultureGeneraleDomain(quizDomainName.value))
+const cashExpected = computed(() => {
+  const card = currentCard.value
+  const field = targetField.value
+  if (!card || !field || field === 'icon') return ''
+  return plainText(String(card[field] ?? ''))
+})
 
 const scopeHint = computed(() => {
   if (!scope.value) return ''
@@ -170,7 +187,35 @@ function askNext() {
   if (!card) return
   const field = fieldsQueue.value[revealedFields.value.length] || null
   targetField.value = field
+  answerMode.value = null
+  cashAnswer.value = ''
+  cashStatus.value = 'idle'
+  if (cultureQuiz.value && field && field !== 'icon') {
+    choices.value = []
+    return
+  }
+  if (cultureQuiz.value && field === 'icon') answerMode.value = 'carre'
   choices.value = field ? buildChoices(pool.value, card, field, 4) : []
+}
+
+function clearAnswerMode() {
+  if (busy.value) return
+  answerMode.value = null
+  cashAnswer.value = ''
+  cashStatus.value = 'idle'
+  choices.value = []
+}
+
+function selectAnswerMode(mode) {
+  if (!targetField.value || cardDone.value || busy.value) return
+  if (mode === 'cash' && targetField.value === 'icon') return
+  answerMode.value = mode
+  cashAnswer.value = ''
+  cashStatus.value = 'idle'
+  choices.value =
+    mode === 'carre' && currentCard.value
+      ? buildChoices(pool.value, currentCard.value, targetField.value, 4)
+      : []
 }
 
 function beginCard(progress) {
@@ -193,6 +238,8 @@ function beginCard(progress) {
     cardDone.value = true
     targetField.value = null
     choices.value = []
+    answerMode.value = null
+    cashAnswer.value = ''
     return
   }
   askNext()
@@ -243,12 +290,12 @@ async function launch() {
   }
 }
 
-async function choose(choice, index) {
+async function gradeAnswer(isCorrect, choiceIndex = null) {
   if (busy.value || cardDone.value || !currentCard.value || !quizzId.value) return
   busy.value = true
-  selectedChoice.value = index
+  selectedChoice.value = choiceIndex
   showFeedback.value = true
-  if (choice.isCorrect) score.value += promptPoints.value
+  if (isCorrect) score.value += promptPoints.value
   else if (!missedIds.value.includes(currentCard.value.id)) {
     missedIds.value = [...missedIds.value, currentCard.value.id]
   }
@@ -280,6 +327,9 @@ async function choose(choice, index) {
   window.setTimeout(() => {
     showFeedback.value = false
     selectedChoice.value = null
+    answerMode.value = null
+    cashAnswer.value = ''
+    cashStatus.value = 'idle'
     busy.value = false
     if (!finishedCard) {
       askNext()
@@ -289,7 +339,18 @@ async function choose(choice, index) {
     targetField.value = null
     choices.value = []
     if (lastCard) phase.value = 'results'
-  }, 650)
+  }, cashStatus.value === 'incorrect' ? 1400 : 650)
+}
+
+async function choose(choice, index) {
+  await gradeAnswer(Boolean(choice?.isCorrect), index)
+}
+
+async function submitCash() {
+  if (answerMode.value !== 'cash' || !cashAnswer.value.trim()) return
+  const isCorrect = answersMatch(cashAnswer.value, cashExpected.value)
+  cashStatus.value = isCorrect ? 'correct' : 'incorrect'
+  await gradeAnswer(isCorrect)
 }
 
 function goNextCard() {
@@ -458,7 +519,32 @@ onMounted(() => {
           {{ promptForField(targetField) }}
           <span>{{ formatPoints(promptPoints) }} pt</span>
         </p>
-        <div class="qz-choices" :class="{ 'qz-choices--icons': targetField === 'icon' }">
+        <div v-if="cultureQuiz && !answerMode" class="qz-modes">
+          <button type="button" class="qz-mode" @click="selectAnswerMode('cash')">
+            <strong>Cash</strong>
+            <span>Écrire la réponse</span>
+          </button>
+          <button type="button" class="qz-mode" @click="selectAnswerMode('carre')">
+            <strong>Carré</strong>
+            <span>Choisir parmi 4 réponses</span>
+          </button>
+        </div>
+        <form v-else-if="answerMode === 'cash'" class="qz-cash" @submit.prevent="submitCash">
+          <input
+            v-model="cashAnswer"
+            type="text"
+            autocomplete="off"
+            placeholder="Ta réponse"
+            aria-label="Réponse écrite"
+            :disabled="busy"
+          />
+          <button type="submit" class="qz-primary" :disabled="busy || !cashAnswer.trim()">Valider</button>
+          <button v-if="!busy" type="button" class="qz-mode-back" @click="clearAnswerMode">Changer</button>
+          <p v-if="showFeedback" class="qz-cash__feedback" :class="cashStatus === 'correct' ? 'is-correct' : 'is-wrong'">
+            {{ cashStatus === 'correct' ? 'Juste' : `Réponse : ${cashExpected}` }}
+          </p>
+        </form>
+        <div v-else class="qz-choices" :class="{ 'qz-choices--icons': targetField === 'icon' }">
           <button
             v-for="(choice, index) in choices"
             :key="`${targetField}-${index}`"
@@ -476,6 +562,14 @@ onMounted(() => {
             <span v-else>{{ choice.value }}</span>
           </button>
         </div>
+        <button
+          v-if="cultureQuiz && answerMode === 'carre' && targetField !== 'icon' && !busy"
+          type="button"
+          class="qz-mode-back"
+          @click="clearAnswerMode"
+        >
+          Changer
+        </button>
       </div>
 
       <button v-if="cardDone" type="button" class="qz-primary" @click="goNextCard">
@@ -796,6 +890,83 @@ onMounted(() => {
   margin: 0;
   font-weight: 800;
   color: #6b4f7c;
+}
+
+.qz-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.7rem;
+  width: 100%;
+}
+
+.qz-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  border-radius: 16px;
+  border: 1px solid rgba(213, 181, 234, 0.7);
+  background: rgba(255, 255, 255, 0.9);
+  color: #2c3e50;
+  font: inherit;
+  padding: 0.9rem 1rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.qz-mode strong {
+  color: #6b4f7c;
+  font-size: 1.05rem;
+}
+
+.qz-mode span {
+  color: #6d7a86;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.qz-mode-back {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: #6b4f7c;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0.2rem 0;
+}
+
+.qz-cash {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  width: 100%;
+}
+
+.qz-cash input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(213, 181, 234, 0.7);
+  background: rgba(255, 255, 255, 0.92);
+  color: #2c3e50;
+  font: inherit;
+  font-weight: 700;
+  padding: 0.7rem 0.85rem;
+}
+
+.qz-cash__feedback {
+  flex: 1 0 100%;
+  margin: 0;
+  font-weight: 800;
+}
+
+.qz-cash__feedback.is-correct {
+  color: #2e8b57;
+}
+
+.qz-cash__feedback.is-wrong {
+  color: #c0392b;
 }
 
 .qz-choices {

@@ -23,6 +23,24 @@ function normalize(value) {
     .trim()
 }
 
+/**
+ * Réponse Cash : accents, majuscules et ponctuation ne comptent pas.
+ * @param {unknown} given
+ * @param {unknown} expected
+ */
+export function answersMatch(given, expected) {
+  const left = normalize(plainText(String(given ?? '')))
+  const right = normalize(plainText(String(expected ?? '')))
+  return Boolean(left && right && left === right)
+}
+
+/**
+ * @param {unknown} name
+ */
+export function isCultureGeneraleDomain(name) {
+  return normalize(String(name || '')) === 'culture generale'
+}
+
 function stemFrenchThemeHeadMorph(word) {
   if (!word || word.length < 2) return word
   if (word.length >= 6 && word.endsWith('aux')) return `${word.slice(0, -3)}al`
