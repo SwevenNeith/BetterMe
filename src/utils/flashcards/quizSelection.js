@@ -48,9 +48,35 @@ export function shuffle(array) {
   return next
 }
 
-function isDue(card, todayIso) {
-  const due = revisionOf(card)?.due_date
-  return Boolean(due && String(due) <= todayIso)
+function dateOnly(value) {
+  const raw = String(value || '').trim()
+  return raw ? raw.slice(0, 10) : ''
+}
+
+function isDue(card, today) {
+  const due = dateOnly(revisionOf(card)?.due_date)
+  return Boolean(due && due <= today)
+}
+
+function isNewCard(card) {
+  return !dateOnly(revisionOf(card)?.due_date)
+}
+
+function byLowestMastery(cards) {
+  return shuffle(cards).sort(
+    (a, b) => (revisionOf(a)?.maitrise || 0) - (revisionOf(b)?.maitrise || 0),
+  )
+}
+
+function byClosestDate(cards) {
+  return [...cards].sort((a, b) =>
+    dateOnly(revisionOf(a)?.due_date).localeCompare(dateOnly(revisionOf(b)?.due_date)),
+  )
+}
+
+function takeUnchosen(cards, chosen, count) {
+  if (count <= 0) return []
+  return cards.filter((card) => !chosen.has(card.id)).slice(0, count)
 }
 
 /**
@@ -62,24 +88,46 @@ export function pickQuizCards(cards, { count, revisionsOnly, todayIso }) {
   const limit = Math.max(0, Math.min(QUIZ_QUESTION_LIMIT, Math.floor(Number(count) || 0)))
   if (!limit) return []
 
-  const due = eligible.filter((card) => isDue(card, todayIso))
+  const today = dateOnly(todayIso)
+  const due = byLowestMastery(eligible.filter((card) => isDue(card, today)))
+  const upcoming = byClosestDate(
+    eligible.filter((card) => {
+      const dueDate = dateOnly(revisionOf(card)?.due_date)
+      return Boolean(dueDate && dueDate > today)
+    }),
+  )
+  const fresh = shuffle(eligible.filter((card) => isNewCard(card)))
+
   if (revisionsOnly) {
-    return shuffle(due)
-      .sort((a, b) => (revisionOf(a)?.maitrise || 0) - (revisionOf(b)?.maitrise || 0))
-      .slice(0, limit)
+    const selected = due.slice(0, limit)
+    const chosen = new Set(selected.map((card) => card.id))
+    if (selected.length < limit) {
+      selected.push(...takeUnchosen(upcoming, chosen, limit - selected.length))
+      selected.forEach((card) => chosen.add(card.id))
+    }
+    if (selected.length < limit) selected.push(...takeUnchosen(fresh, chosen, limit - selected.length))
+    return shuffle(selected)
   }
 
-  const fresh = eligible.filter((card) => !revisionOf(card)?.due_date)
-  const targetDue = Math.floor(limit * 0.7)
-  const targetNew = limit - targetDue
-  const sortedDue = shuffle(due).sort(
-    (a, b) => (revisionOf(a)?.maitrise || 0) - (revisionOf(b)?.maitrise || 0),
-  )
-  let selected = [...sortedDue.slice(0, targetDue), ...shuffle(fresh).slice(0, targetNew)]
+  const dueTarget = Math.round(limit * 0.8)
+  const newTarget = limit - dueTarget
+  const selected = due.slice(0, dueTarget)
+  const chosen = new Set(selected.map((card) => card.id))
+  if (selected.length < dueTarget) {
+    const fillers = takeUnchosen(upcoming, chosen, dueTarget - selected.length)
+    selected.push(...fillers)
+    fillers.forEach((card) => chosen.add(card.id))
+  }
+  const newcomers = takeUnchosen(fresh, chosen, newTarget)
+  selected.push(...newcomers)
+  newcomers.forEach((card) => chosen.add(card.id))
   if (selected.length < limit) {
-    const chosen = new Set(selected.map((card) => card.id))
-    const rest = shuffle(eligible.filter((card) => !chosen.has(card.id)))
-    selected = [...selected, ...rest.slice(0, limit - selected.length)]
+    selected.push(...takeUnchosen(upcoming, chosen, limit - selected.length))
+    selected.forEach((card) => chosen.add(card.id))
+  }
+  if (selected.length < limit) selected.push(...takeUnchosen(fresh, chosen, limit - selected.length))
+  if (selected.length < limit) {
+    selected.push(...takeUnchosen(byLowestMastery(eligible), chosen, limit - selected.length))
   }
   return shuffle(selected)
 }

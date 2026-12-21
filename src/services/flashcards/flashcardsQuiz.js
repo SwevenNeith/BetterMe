@@ -1,4 +1,5 @@
 import { supabaseFlashcards, flashcardsConfigured } from '../../lib/supabaseFlashcards.js'
+import { nextRevision } from '../../utils/flashcards/quizMastery.js'
 import { parseCardProgress, pickQuizCards } from '../../utils/flashcards/quizSelection.js'
 
 const SETUP_MESSAGE =
@@ -21,7 +22,11 @@ function explain(error, action) {
 }
 
 function todayIso() {
-  return new Date().toISOString()
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
 
 /**
@@ -133,7 +138,7 @@ export async function startQuiz({ domainId, categoryIds = [], count, revisionsOn
   if (!cards.length) {
     throw new Error(
       revisionsOnly
-        ? 'Aucune révision due dans cette sélection.'
+        ? 'Aucune carte jouable dans cette sélection.'
         : 'Aucune carte jouable dans cette sélection. Une carte doit avoir au moins deux informations (nom, image ou description).',
     )
   }
@@ -231,15 +236,6 @@ export async function saveQuizProgress(quizzId, { score, missedIds, position, an
   if (error) throw new Error(explain(error, 'enregistrer la progression'))
 }
 
-const MASTERY_INTERVAL_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14, 5: 30 }
-
-function formatLocalDate(date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 /**
  * Enregistre le score, met à jour les révisions, puis retire le quizz en cours.
  * @param {{ quizzId: string, domainId: string, categoryId: string | null, score: number, maxScore: number, cards: object[], missedIds: string[] }} payload
@@ -264,17 +260,18 @@ export async function finishQuiz({ quizzId, domainId, categoryId, score, maxScor
   ])
   if (statsError) throw new Error(explain(statsError, 'enregistrer les statistiques'))
 
-  const today = new Date()
-  today.setHours(12, 0, 0, 0)
+  const today = todayIso()
 
   const updates = cards.map((card) => {
     const current = Array.isArray(card.Revision) ? card.Revision[0]?.maitrise || 0 : card.Revision?.maitrise || 0
-    const mastery = missed.has(card.id) ? Math.max(0, current - 1) : Math.min(5, current + 1)
-    const due = new Date(today)
-    if (mastery > 0) due.setDate(due.getDate() + (MASTERY_INTERVAL_DAYS[mastery] || 1))
+    const next = nextRevision({
+      mastery: current,
+      correct: !missed.has(card.id),
+      todayIso: today,
+    })
     return db
       .from('Revision')
-      .update({ maitrise: mastery, due_date: formatLocalDate(due) })
+      .update({ maitrise: next.mastery, due_date: next.dueDate })
       .eq('flashcard', card.id)
   })
 

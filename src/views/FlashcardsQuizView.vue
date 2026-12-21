@@ -426,7 +426,10 @@ onMounted(() => {
         <p v-if="scopeHint" class="qz-hint">{{ scopeHint }}</p>
         <p v-if="scopeError" class="qz-error">{{ scopeError }}</p>
         <p v-if="revisionsOnly" class="qz-hint">
-          Seulement les cartes de la table Révision dont la date est atteinte, en commençant par les moins maîtrisées.
+          Les cartes à réviser passent en premier. S’il n’y en a pas assez, le quizz prend ensuite celles dont la date est la plus proche.
+        </p>
+        <p v-else class="qz-hint">
+          Environ 80 % de cartes à réviser et 20 % de nouvelles cartes. S’il n’y a pas assez de révisions dues, les dates les plus proches complètent le quizz.
         </p>
 
         <button type="submit" class="qz-primary" :disabled="!selectedDomainId || starting">

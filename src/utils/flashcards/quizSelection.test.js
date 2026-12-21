@@ -16,12 +16,57 @@ test('le nom, l’image et la description comptent comme champs jouables', () =>
   assert.deepEqual(cardFields({ name: 'France', icon: null, description: '<div><br></div>' }), ['name'])
 })
 
-test('le mode révisions ne pioche que les cartes dues', () => {
+function playable(id, due, mastery = 1) {
+  return {
+    id,
+    name: id,
+    description: `${id} desc`,
+    Revision: { due_date: due, maitrise: mastery },
+  }
+}
+
+test('le mode révisions prend d’abord les cartes dues, puis les dates les plus proches', () => {
   const cards = [
-    { id: 'due', name: 'Due', description: 'Paris', Revision: { due_date: '2020-01-01', maitrise: 2 } },
-    { id: 'new', name: 'Nouvelle', description: 'Rome', Revision: { due_date: null, maitrise: 0 } },
-    { id: 'later', name: 'Plus tard', description: 'Oslo', Revision: { due_date: '2999-01-01', maitrise: 1 } },
+    playable('due', '2020-01-01', 2),
+    playable('new', null, 0),
+    playable('soon', '2026-12-22', 1),
+    playable('later', '2999-01-01', 1),
   ]
-  const picked = pickQuizCards(cards, { count: 10, revisionsOnly: true, todayIso: '2026-12-18T12:00:00.000Z' })
-  assert.deepEqual(picked.map((card) => card.id), ['due'])
+  const onlyDue = pickQuizCards(cards, { count: 1, revisionsOnly: true, todayIso: '2026-12-21' })
+  assert.deepEqual(onlyDue.map((card) => card.id), ['due'])
+
+  const filled = pickQuizCards(cards, { count: 3, revisionsOnly: true, todayIso: '2026-12-21' })
+  assert.deepEqual(
+    filled.map((card) => card.id).sort(),
+    ['due', 'later', 'soon'],
+  )
+})
+
+test('un quizz mixte prend 80 % de révisions et 20 % de nouvelles cartes', () => {
+  const cards = [
+    ...Array.from({ length: 8 }, (_, index) => playable(`due-${index}`, '2020-01-01', 1)),
+    ...Array.from({ length: 4 }, (_, index) => playable(`new-${index}`, null, 0)),
+    playable('later', '2999-01-01', 3),
+  ]
+  const picked = pickQuizCards(cards, { count: 10, revisionsOnly: false, todayIso: '2026-12-21' })
+  const ids = picked.map((card) => card.id)
+  assert.equal(ids.filter((id) => id.startsWith('due-')).length, 8)
+  assert.equal(ids.filter((id) => id.startsWith('new-')).length, 2)
+  assert.equal(ids.includes('later'), false)
+})
+
+test('sans carte due, le quizz mixte prend les dates les plus proches', () => {
+  const cards = [
+    playable('soon', '2026-12-22', 2),
+    playable('mid', '2026-12-25', 2),
+    playable('later', '2027-02-01', 2),
+    playable('new-a', null, 0),
+    playable('new-b', null, 0),
+  ]
+  const picked = pickQuizCards(cards, { count: 5, revisionsOnly: false, todayIso: '2026-12-21' })
+  const ids = picked.map((card) => card.id)
+  assert.equal(ids.includes('soon'), true)
+  assert.equal(ids.includes('mid'), true)
+  assert.equal(ids.includes('later'), true)
+  assert.equal(ids.filter((id) => id.startsWith('new-')).length, 2)
 })
