@@ -6,6 +6,7 @@ import {
   visibleMindMapNodeIds,
   visibleMindMapEdges,
 } from './mindMapGraph.js'
+import { mindMapNodeAccent, mindMapNodeBackground } from '../../constants/notes/mindMap.js'
 
 describe('normalizeMindMapData', () => {
   it('garde une version 1 et ignore les liens orphelins', () => {
@@ -158,5 +159,15 @@ describe('visibleMindMapNodeIds', () => {
     assert.equal(visible.has('a'), true)
     assert.equal(visible.has('b'), true)
     assert.equal(visibleMindMapEdges(nodes, edges).length, 2)
+  })
+})
+
+describe('mindMapNodeBackground', () => {
+  it('garde un fond clair en mode clair et un fond sombre lisible en mode sombre', () => {
+    assert.match(mindMapNodeBackground(['#2bb5ae']), /white/)
+    assert.match(mindMapNodeBackground(['#2bb5ae'], { dark: true }), /#241c30/)
+    assert.equal(mindMapNodeBackground(['#2bb5ae'], { dark: true }).includes('white'), false)
+    assert.match(mindMapNodeAccent('#5a3480', { dark: true }), /white/)
+    assert.equal(mindMapNodeAccent('#5a3480'), '#5a3480')
   })
 })

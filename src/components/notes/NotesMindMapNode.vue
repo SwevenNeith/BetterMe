@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Handle, Position, useVueFlow } from '@vue-flow/core'
 import {
   isMindMapSubjectNode,
+  mindMapNodeAccent,
   mindMapNodeBackground,
   mindMapNodeColors,
   resolveMindMapNodeAppearance,
@@ -22,10 +23,11 @@ const props = defineProps({
 
 const meta = computed(() => resolveMindMapNodeAppearance(props.data))
 const nodeColors = computed(() => mindMapNodeColors(props.data, meta.value.color))
+const nodeDark = computed(() => Boolean(props.data?.dark))
 const nodeStyle = computed(() => {
-  const background = mindMapNodeBackground(nodeColors.value)
+  const background = mindMapNodeBackground(nodeColors.value, { dark: nodeDark.value })
   const style = {
-    '--mm-color': nodeColors.value[0],
+    '--mm-color': mindMapNodeAccent(nodeColors.value[0], { dark: nodeDark.value }),
     '--mm-bg': background,
     background,
   }
@@ -707,8 +709,8 @@ onUnmounted(() => {
 
 @media (prefers-color-scheme: dark) {
   .mm-node {
-    background: #2a2238;
     color: #f3eaf8;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   }
 
   .mm-node__input {
@@ -722,7 +724,31 @@ onUnmounted(() => {
   }
 
   .mm-node__handle {
-    border-color: #2a2238;
+    border-color: #241c30;
+  }
+
+  .mm-node__rich :deep(.note-wikilink) {
+    color: #d7c4ea;
+  }
+
+  .mm-node__rich :deep(.note-wikilink--missing) {
+    color: #f0a0a0;
+  }
+
+  .mm-wiki-suggest {
+    background: #2a2238;
+    border-color: rgba(213, 181, 234, 0.28);
+    color: #f3eaf8;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  }
+
+  .mm-wiki-suggest__hint {
+    color: #c5b4d4;
+  }
+
+  .mm-wiki-suggest__item:hover,
+  .mm-wiki-suggest__item--active {
+    background: #3a2d4c;
   }
 }
 </style>

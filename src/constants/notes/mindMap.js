@@ -61,14 +61,22 @@ export function mindMapNodeColors(node, fallback) {
   return [base]
 }
 
-export function mindMapNodeBackground(colors) {
+export function mindMapNodeBackground(colors, { dark = false } = {}) {
   const list = Array.isArray(colors) && colors.length ? colors : ['#ad81be']
+  const base = dark ? '#241c30' : 'white'
+  const mix = dark ? (list.length === 1 ? 46 : 58) : list.length === 1 ? 18 : 32
   if (list.length === 1) {
-    return `color-mix(in srgb, ${list[0]} 18%, white)`
+    return `color-mix(in srgb, ${list[0]} ${mix}%, ${base})`
   }
   return `linear-gradient(135deg, ${list
-    .map((color) => `color-mix(in srgb, ${color} 32%, white)`)
+    .map((color) => `color-mix(in srgb, ${color} ${mix}%, ${base})`)
     .join(', ')})`
+}
+
+export function mindMapNodeAccent(color, { dark = false } = {}) {
+  const base = normalizeMindMapColor(color) || '#ad81be'
+  if (!dark) return base
+  return `color-mix(in srgb, ${base} 62%, white)`
 }
 
 export function resolveMindMapNodeAppearance(node) {

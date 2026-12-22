@@ -71,7 +71,9 @@ const saveStatus = ref('')
 const saveError = ref('')
 const connectFromId = ref(null)
 const coarsePointer = ref(false)
-const darkCanvas = ref(false)
+const darkCanvas = ref(
+  typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+)
 const history = ref([])
 const future = ref([])
 const applyingHistory = ref(false)
@@ -129,6 +131,7 @@ function syncFlow() {
         ),
         notes: props.notes,
         enableWikiLinks: props.enableWikiLinks,
+        dark: darkCanvas.value,
         onCommitText: commitNodeText,
         onCommitType: commitNodeType,
         onCancelEdit: cancelNodeEdit,
@@ -1081,7 +1084,7 @@ defineExpose({ flushSave, setMapTitle })
           @selection-end="onSelectionEnd"
           @move-end="onMoveEnd"
         >
-          <Background :gap="18" color="#e0d4ee" />
+          <Background :gap="18" :color="darkCanvas ? '#4d3d60' : '#e0d4ee'" />
           <Controls>
             <template #control-fit-view>
               <button
@@ -1104,7 +1107,7 @@ defineExpose({ flushSave, setMapTitle })
             zoomable
             :width="132"
             :height="92"
-            mask-color="rgba(250, 247, 253, 0.28)"
+            :mask-color="darkCanvas ? 'rgba(31, 26, 44, 0.55)' : 'rgba(250, 247, 253, 0.28)'"
           />
         </VueFlow>
       </div>
@@ -1605,6 +1608,32 @@ defineExpose({ flushSave, setMapTitle })
     background: #3a2d4c;
   }
 
+  .mm__save,
+  .mm__hint,
+  .mm__muted,
+  .mm-legend__empty,
+  .mm-menu__label {
+    color: #c5b4d4;
+  }
+
+  .mm__canvas :deep(.vue-flow__controls) {
+    box-shadow: 0 0 0 1px rgba(213, 181, 234, 0.22);
+  }
+
+  .mm__canvas :deep(.vue-flow__controls-button) {
+    background: #2a2238;
+    border-bottom-color: rgba(213, 181, 234, 0.18);
+    fill: #f3eaf8;
+  }
+
+  .mm__canvas :deep(.vue-flow__controls-button:hover) {
+    background: #3a2d4c;
+  }
+
+  .mm__canvas :deep(.vue-flow__controls-button svg) {
+    fill: #f3eaf8;
+  }
+
   .mm__canvas :deep(.vue-flow__minimap) {
     background: rgba(42, 34, 56, 0.4);
   }
@@ -1614,6 +1643,12 @@ defineExpose({ flushSave, setMapTitle })
   .mm-legend__form button {
     background: rgba(42, 34, 56, 0.4);
     border-color: rgba(213, 181, 234, 0.22);
+    color: #f3eaf8;
+  }
+
+  .mm-legend__form input[type='text'] {
+    background: #221a2e;
+    border-color: rgba(213, 181, 234, 0.28);
     color: #f3eaf8;
   }
 }
