@@ -117,12 +117,21 @@ export const NOTES_EXTENSIONS = [
     defaultEnabled: true,
   },
   {
+    id: 'mind-map',
+    name: 'Mind Map',
+    description: 'Cartes mentales indépendantes pour brainstormer tes idées d’écriture.',
+    details:
+      'Chaque carte est un document à part, comme une note.\n\n• Crée autant de cartes que tu veux, sans reprendre la précédente\n• Ouvre une carte existante pour la modifier ou la continuer\n• Clic droit pour le type, le texte, la liaison, ou pour ajouter une bulle\n• Le type d’une bulle se suggère, et peut aussi s’écrire librement\n• Une bulle Sujet est plus grande, avec sa propre couleur, et Réorganiser la place au centre de ce qui lui est lié\n• Les hyperliens [[Titre]] fonctionnent dans le texte et le type d’une bulle, vers les notes du même coffre\n• Clic droit : forme et couleurs, sans changer le type\n• Plusieurs couleurs sur une bulle s’affichent en dégradé\n• Glisse le fond de la carte pour te déplacer. Maj + glisser sélectionne plusieurs bulles\n• Double-clic sur une liaison pour modifier son libellé\n• Clic droit sur une liaison pour changer sa couleur\n• Une légende repliable indique à quoi correspond chaque couleur\n\nL’extension est globale et désactivée par défaut. Elle est séparée d’Auteur.',
+    defaultEnabled: false,
+    global: true,
+  },
+  {
     id: AUTEUR_EXTENSION_ID,
     name: 'Auteur',
     description:
-      'Suite d’écriture : concordance des temps, et arbre des personnages au niveau du coffre.',
+      'Suite d’écriture : concordance des temps sur une note.',
     details:
-      'Extension parent désactivée par défaut. Active-la puis choisis les modules (⚙).\n\nSur une note : concordance des temps.\nAu niveau du coffre (icône livre) : arbre et relations.\n\nLe nombre de mots, de phrases et le temps de lecture s’affichent sous le titre de la note.',
+      'Extension parent désactivée par défaut. Active-la puis choisis les modules (⚙).\n\nSur une note : concordance des temps.\n\nLe nombre de mots, de phrases et le temps de lecture s’affichent sous le titre de la note.',
     defaultEnabled: false,
     hasSettings: true,
   },

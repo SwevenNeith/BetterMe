@@ -24,6 +24,8 @@ const emit = defineEmits([
   'delete-note',
   'delete-folder',
   'note-context-menu',
+  'folder-context-menu',
+  'sidebar-context-menu',
   'move-note',
   'toggle-pin',
   'open-search-occurrence',
@@ -87,6 +89,7 @@ function isImageNote(node) {
         @dragover="onFolderDragOver"
         @dragleave="onFolderDragLeave"
         @drop="onFolderDrop($event, node.id)"
+        @contextmenu.prevent.stop="$emit('folder-context-menu', { folderId: node.id, event: $event })"
       >
         <button
           type="button"
@@ -186,6 +189,8 @@ function isImageNote(node) {
           @delete-note="$emit('delete-note', $event)"
           @delete-folder="$emit('delete-folder', $event)"
           @note-context-menu="$emit('note-context-menu', $event)"
+          @folder-context-menu="$emit('folder-context-menu', $event)"
+          @sidebar-context-menu="$emit('sidebar-context-menu', $event)"
           @move-note="$emit('move-note', $event)"
           @toggle-pin="$emit('toggle-pin', $event)"
           @open-search-occurrence="$emit('open-search-occurrence', $event)"
@@ -214,7 +219,23 @@ function isImageNote(node) {
           >
             <span class="notes-tree-node__chevron notes-tree-node__chevron--spacer" />
             <svg
-              v-if="isImageNote(node)"
+              v-if="node.type === 'mindmap'"
+              class="notes-tree-node__icon"
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="5" r="2.2" />
+              <circle cx="5" cy="18" r="2.2" />
+              <circle cx="19" cy="18" r="2.2" />
+              <path d="M12 7.2v3.2L6.6 16" />
+              <path d="M12 10.4 17.4 16" />
+            </svg>
+            <svg
+              v-else-if="isImageNote(node)"
               class="notes-tree-node__icon"
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 24 24"
@@ -248,7 +269,15 @@ function isImageNote(node) {
               class="notes-tree-node__action--extra"
               :class="{ 'notes-tree-node__pin--on': node.is_pinned }"
               :title="node.is_pinned ? 'Désépingler' : 'Épingler'"
-              :aria-label="node.is_pinned ? 'Désépingler la note' : 'Épingler la note'"
+              :aria-label="
+                node.is_pinned
+                  ? node.type === 'mindmap'
+                    ? 'Désépingler la Mind Map'
+                    : 'Désépingler la note'
+                  : node.type === 'mindmap'
+                    ? 'Épingler la Mind Map'
+                    : 'Épingler la note'
+              "
               @click.stop="$emit('toggle-pin', node.id)"
             >
               <svg

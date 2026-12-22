@@ -7,7 +7,7 @@ import { DAILY_NOTES_FOLDER_SYSTEM_KEY, parseDailyNoteDateKey } from '../../cons
  * @param {{ id: string, folder_id: string | null, title: string, system_key?: string | null }[]} notes
  * @param {string | null} [parentId]
  */
-export function buildNotesTree(folders, notes, parentId = null) {
+export function buildNotesTree(folders, notes, parentId = null, mindMaps = []) {
   const parentFolder =
     parentId == null ? null : (folders ?? []).find((folder) => folder.id === parentId) ?? null
 
@@ -20,13 +20,11 @@ export function buildNotesTree(folders, notes, parentId = null) {
       id: folder.id,
       name: folder.name,
       system_key: folder.system_key ?? null,
-      children: buildNotesTree(folders, notes, folder.id),
+      children: buildNotesTree(folders, notes, folder.id, mindMaps),
     }))
 
   const noteChildren = (notes ?? [])
     .filter((note) => (note.folder_id ?? null) === parentId)
-    .slice()
-    .sort((a, b) => compareNotesInFolder(a, b, parentFolder))
     .map((note) => ({
       type: 'note',
       id: note.id,
@@ -36,7 +34,22 @@ export function buildNotesTree(folders, notes, parentId = null) {
       content_md: String(note.content_md ?? ''),
     }))
 
-  return [...folderChildren, ...noteChildren]
+  const mindMapChildren = (mindMaps ?? [])
+    .filter((map) => (map.folder_id ?? map.folderId ?? null) === parentId)
+    .map((map) => ({
+      type: 'mindmap',
+      id: map.id,
+      title: map.title || map.titre || 'Sans titre',
+      system_key: null,
+      is_pinned: Boolean(map.isPinned ?? map.is_pinned),
+      content_md: '',
+    }))
+
+  const leaves = [...noteChildren, ...mindMapChildren].sort((a, b) =>
+    compareNotesInFolder(a, b, parentFolder),
+  )
+
+  return [...folderChildren, ...leaves]
 }
 
 function compareAlpha(a, b) {

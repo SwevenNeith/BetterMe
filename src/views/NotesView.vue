@@ -18,6 +18,12 @@ import {
   updateNote,
 } from '../services/notes/notes.js'
 import {
+  createMindMap,
+  deleteMindMap,
+  listMindMaps,
+  updateMindMap,
+} from '../services/notes/mindMaps.js'
+import {
   extractImageFilesFromDataTransfer,
   isJpegOrPngFile,
   parseStandaloneImageNote,
@@ -58,6 +64,7 @@ import AppConfirmDialog from '../components/common/AppConfirmDialog.vue'
 import NotesExtensionsModal from '../components/notes/NotesExtensionsModal.vue'
 import NotesAuteurSettingsModal from '../components/notes/NotesAuteurSettingsModal.vue'
 import NotesAuteurWorkspace from '../components/notes/NotesAuteurWorkspace.vue'
+import NotesMindMapWorkspace from '../components/notes/NotesMindMapWorkspace.vue'
 import NotesTemplateSettingsModal from '../components/notes/NotesTemplateSettingsModal.vue'
 import NotesGraphView from '../components/notes/NotesGraphView.vue'
 import NotesTabsBar from '../components/notes/NotesTabsBar.vue'
@@ -237,6 +244,7 @@ const rabbitHoleSelectedText = ref('')
 const editorContextMenu = ref(null)
 const dashboardPinMessage = ref('')
 let dashboardPinMessageTimer = null
+let cursorPreviewSyncTimer = 0
 /** @type {import('vue').Ref<{ loading: boolean, message: string, suggestions: string[], offset: number, length: number } | null>} */
 const spellcheckMenu = ref(null)
 let spellcheckMenuToken = 0
@@ -265,6 +273,13 @@ const templateSettingsOpen = ref(false)
 const auteurSettingsOpen = ref(false)
 const auteurWorkspaceOpen = ref(false)
 const auteurWorldViewOpen = ref(false)
+const mindMapOpen = ref(false)
+const mindMapWorkspaceRef = ref(null)
+const mindMaps = ref([])
+const selectedMindMapId = ref(null)
+const mindMapTitle = ref('')
+const mindMapSaveLabel = ref('')
+const sidebarMenu = ref(null)
 const extensionPrefs = ref(createDefaultNotesExtensionPrefs())
 const templatePrefs = ref(createDefaultNoteTemplatePrefs())
 const auteurPrefs = ref(createDefaultAuteurPrefs())
@@ -314,6 +329,13 @@ const contextNotes = computed(() =>
   notes.value.filter((note) => (note.vault_id ?? null) === (activeVaultId.value ?? null)),
 )
 
+const contextMindMaps = computed(() => {
+  if (!mindMapEnabled.value) return []
+  return mindMaps.value.filter((map) => (map.vaultId ?? null) === (activeVaultId.value ?? null))
+})
+
+const sidebarSelectedId = computed(() => selectedMindMapId.value || selectedNoteId.value)
+
 const vaultSummaries = computed(() =>
   vaults.value.map((vault) => {
     const vaultFolders = folders.value.filter((folder) => folder.vault_id === vault.id)
@@ -356,6 +378,7 @@ function closeMobileDrawer() {
 
 const activeTabKey = computed(() => {
   if (isGraphView.value) return 'graph'
+  if (mindMapOpen.value && selectedMindMapId.value) return `mindmap:${selectedMindMapId.value}`
   if (selectedNoteId.value) return `note:${selectedNoteId.value}`
   return ''
 })
@@ -367,6 +390,18 @@ const tabItems = computed(() =>
         ...tab,
         key: 'graph',
         label: activeVault.value ? `Vue · ${activeVault.value.name}` : 'Vue globale',
+      }
+    }
+    if (tab.type === 'mindmap') {
+      const live =
+        mindMapOpen.value && tab.id === selectedMindMapId.value
+          ? String(mindMapTitle.value ?? '').trim()
+          : ''
+      const fromList = mindMaps.value.find((map) => map.id === tab.id)?.titre
+      return {
+        ...tab,
+        key: `mindmap:${tab.id}`,
+        label: live || String(fromList || 'Mind Map').trim() || 'Mind Map',
       }
     }
     const fromDraft =
@@ -436,6 +471,7 @@ function isExtEnabled(extensionId) {
 }
 
 const auteurEnabled = computed(() => isExtEnabled(AUTEUR_EXTENSION_ID))
+const mindMapEnabled = computed(() => isExtEnabled('mind-map'))
 
 const auteurEnabledModules = computed(() =>
   Object.fromEntries(
@@ -485,6 +521,7 @@ watch(auteurEnabled, (on) => {
 async function openAuteurWorldView() {
   if (!auteurEnabled.value || !auteurWorldModulesEnabled.value) return
   auteurWorkspaceOpen.value = false
+  mindMapOpen.value = false
   tocOpen.value = false
   auteurWorldViewOpen.value = true
   if (isGraphView.value) {
@@ -497,6 +534,112 @@ async function openAuteurWorldView() {
 
 function closeAuteurWorldView() {
   auteurWorldViewOpen.value = false
+}
+
+watch(mindMapEnabled, (on) => {
+  if (!on) {
+    mindMapOpen.value = false
+    selectedMindMapId.value = null
+    mindMapTitle.value = ''
+    mindMapSaveLabel.value = ''
+    openTabs.value = openTabs.value.filter((tab) => tab.type !== 'mindmap')
+    persistOpenTabs()
+  }
+})
+
+function onMindMapTitleInput(event) {
+  const value = event.target.value
+  mindMapTitle.value = value
+  if (selectedMindMapId.value) {
+    mindMaps.value = mindMaps.value.map((map) =>
+      map.id === selectedMindMapId.value ? { ...map, titre: value } : map,
+    )
+  }
+  mindMapWorkspaceRef.value?.setMapTitle?.(value)
+}
+
+function onMindMapTitleUpdate(value) {
+  mindMapTitle.value = value || ''
+}
+
+async function openMindMap(mapId, { openTab = true, newTab = false } = {}) {
+  if (!mindMapEnabled.value || !mapId) return
+  const previousId = selectedNoteId.value || (mindMapOpen.value ? selectedMindMapId.value : null)
+  const wasGraphView = isGraphView.value
+  if (selectedNoteId.value && selectedNoteId.value !== mapId) {
+    stashCurrentNoteSession()
+    if (dirty.value) await flushSave()
+  }
+  if (mindMapOpen.value && selectedMindMapId.value && selectedMindMapId.value !== mapId) {
+    await mindMapWorkspaceRef.value?.flushSave?.()
+  }
+  auteurWorkspaceOpen.value = false
+  auteurWorldViewOpen.value = false
+  tocOpen.value = false
+  selectedNoteId.value = null
+  selectedNote.value = null
+  const listed = mindMaps.value.find((map) => map.id === mapId)
+  mindMapTitle.value = listed?.titre || ''
+  mindMapSaveLabel.value = ''
+  selectedMindMapId.value = mapId
+  mindMapOpen.value = true
+  if (openTab) {
+    ensureMindMapTab(mapId, {
+      newTab,
+      replaceId: newTab ? null : previousId,
+      replaceGraph: !newTab && wasGraphView,
+    })
+  }
+  closeMobileDrawer()
+  const onNoteRoute = typeof route.params.noteId === 'string' && Boolean(route.params.noteId)
+  if (isGraphView.value || onNoteRoute) {
+    await router.push({
+      name: routeName(activeVaultId.value ? 'notes-vault' : 'notes'),
+      params: activeVaultId.value ? { vaultId: activeVaultId.value } : {},
+    })
+  }
+}
+
+async function closeMindMapView() {
+  await mindMapWorkspaceRef.value?.flushSave?.()
+  mindMapOpen.value = false
+  selectedMindMapId.value = null
+}
+
+function onMindMapOpenNote(noteId) {
+  mindMapOpen.value = false
+  selectedMindMapId.value = null
+  void selectNote(noteId)
+}
+
+function onMindMapUpdated(payload) {
+  if (!payload?.id) return
+  mindMaps.value = mindMaps.value.map((map) =>
+    map.id === payload.id ? { ...map, titre: payload.titre || map.titre } : map,
+  )
+}
+
+function closeSidebarMenu() {
+  sidebarMenu.value = null
+}
+
+function openSidebarMenu(event, folderId = null) {
+  if (!event) return
+  event.preventDefault()
+  sidebarMenu.value = {
+    x: Math.min(event.clientX, window.innerWidth - 220),
+    y: Math.min(event.clientY, window.innerHeight - 160),
+    folderId: folderId ?? null,
+  }
+}
+
+function onTreeFolderContextMenu({ folderId, event }) {
+  openSidebarMenu(event, folderId)
+}
+
+function onSidebarContextMenu(event) {
+  if (event.target?.closest?.('.notes-tree-node__row')) return
+  openSidebarMenu(event, null)
 }
 
 const showNoteStatus = computed(() => isExtEnabled(NOTE_STATUS_TODOS_EXTENSION_ID))
@@ -682,7 +825,7 @@ function loadPersistedOpenTabs(uid) {
     return parsed.filter(
       (tab) =>
         tab &&
-        (tab.type === 'graph' || tab.type === 'note') &&
+        (tab.type === 'graph' || tab.type === 'note' || tab.type === 'mindmap') &&
         typeof tab.id === 'string' &&
         tab.id,
     )
@@ -734,7 +877,7 @@ function ensureNoteTab(noteId, { newTab = false, replaceId = null, replaceGraph 
   }
   if (replaceIdx < 0 && replaceId) {
     replaceIdx = openTabs.value.findIndex(
-      (tab) => tab.type === 'note' && tab.id === replaceId,
+      (tab) => (tab.type === 'note' || tab.type === 'mindmap') && tab.id === replaceId,
     )
   }
 
@@ -754,6 +897,46 @@ function ensureNoteTab(noteId, { newTab = false, replaceId = null, replaceGraph 
   persistOpenTabs()
 }
 
+function ensureMindMapTab(mapId, { newTab = false, replaceId = null, replaceGraph = false } = {}) {
+  if (!mapId) return
+  if (openTabs.value.some((tab) => tab.type === 'mindmap' && tab.id === mapId)) {
+    persistOpenTabs()
+    return
+  }
+
+  if (newTab) {
+    openTabs.value = [...openTabs.value, { type: 'mindmap', id: mapId }]
+    persistOpenTabs()
+    return
+  }
+
+  let replaceIdx = -1
+  if (replaceGraph) {
+    replaceIdx = openTabs.value.findIndex((tab) => tab.type === 'graph')
+  }
+  if (replaceIdx < 0 && replaceId) {
+    replaceIdx = openTabs.value.findIndex(
+      (tab) =>
+        (tab.type === 'note' || tab.type === 'mindmap') && tab.id === replaceId,
+    )
+  }
+
+  if (replaceIdx >= 0) {
+    const replaced = openTabs.value[replaceIdx]
+    const next = [...openTabs.value]
+    next[replaceIdx] = { type: 'mindmap', id: mapId }
+    openTabs.value = next
+    if (replaced?.type === 'note' && replaced.id && replaced.id !== mapId) {
+      const sessions = { ...noteSessions.value }
+      delete sessions[replaced.id]
+      noteSessions.value = sessions
+    }
+  } else {
+    openTabs.value = [...openTabs.value, { type: 'mindmap', id: mapId }]
+  }
+  persistOpenTabs()
+}
+
 function ensureGraphTab() {
   if (openTabs.value.some((tab) => tab.type === 'graph')) return
   openTabs.value = [...openTabs.value, { ...GRAPH_TAB }]
@@ -765,9 +948,15 @@ function removeNoteTab(noteId) {
   persistOpenTabs()
 }
 
-function pruneOpenTabs(noteRows) {
-  const ids = new Set((noteRows ?? []).map((note) => note.id))
-  openTabs.value = openTabs.value.filter((tab) => tab.type === 'graph' || ids.has(tab.id))
+function pruneOpenTabs(noteRows, mapRows = contextMindMaps.value) {
+  const noteIds = new Set((noteRows ?? []).map((note) => note.id))
+  const mapIds = new Set((mapRows ?? []).map((map) => map.id))
+  openTabs.value = openTabs.value.filter(
+    (tab) =>
+      tab.type === 'graph' ||
+      (tab.type === 'note' && noteIds.has(tab.id)) ||
+      (tab.type === 'mindmap' && mapIds.has(tab.id)),
+  )
   persistOpenTabs()
 }
 
@@ -823,15 +1012,22 @@ async function activateTab(tab) {
     await openGraphView()
     return
   }
+  if (tab.type === 'mindmap') {
+    await openMindMap(tab.id, { openTab: false })
+    return
+  }
   await selectNote(tab.id)
 }
 
 async function closeTab(tab) {
   if (!tab) return
-  const key = tab.type === 'graph' ? 'graph' : `note:${tab.id}`
+  const key =
+    tab.type === 'graph' ? 'graph' : tab.type === 'mindmap' ? `mindmap:${tab.id}` : `note:${tab.id}`
   const wasActive = activeTabKey.value === key
   const index = openTabs.value.findIndex((item) =>
-    tab.type === 'graph' ? item.type === 'graph' : item.type === 'note' && item.id === tab.id,
+    tab.type === 'graph'
+      ? item.type === 'graph'
+      : item.type === tab.type && item.id === tab.id,
   )
 
   if (wasActive && tab.type === 'note' && dirty.value) {
@@ -840,11 +1036,21 @@ async function closeTab(tab) {
   if (wasActive && tab.type === 'note') {
     stashCurrentNoteSession()
   }
+  if (wasActive && tab.type === 'mindmap') {
+    await mindMapWorkspaceRef.value?.flushSave?.()
+  }
 
   openTabs.value = openTabs.value.filter((item) =>
-    tab.type === 'graph' ? item.type !== 'graph' : !(item.type === 'note' && item.id === tab.id),
+    tab.type === 'graph' ? item.type !== 'graph' : !(item.type === tab.type && item.id === tab.id),
   )
   persistOpenTabs()
+
+  if (wasActive && tab.type === 'mindmap') {
+    mindMapOpen.value = false
+    selectedMindMapId.value = null
+    mindMapTitle.value = ''
+    mindMapSaveLabel.value = ''
+  }
 
   if (tab.type === 'note') {
     const nextSessions = { ...noteSessions.value }
@@ -877,7 +1083,9 @@ async function navigateToNotesHome() {
   await router.replace({ name: routeName('notes') })
 }
 
-const tree = computed(() => buildNotesTree(contextFolders.value, contextNotes.value, null))
+const tree = computed(() =>
+  buildNotesTree(contextFolders.value, contextNotes.value, null, contextMindMaps.value),
+)
 
 const filteredTree = computed(() => {
   if (!isExtEnabled('tree-search')) return tree.value
@@ -1139,7 +1347,7 @@ const editorContextSelectionHit = computed(() => {
 })
 
 const noteCountLabel = computed(() => {
-  const n = contextNotes.value.length
+  const n = contextNotes.value.length + contextMindMaps.value.length
   const f = contextFolders.value.length
   const parts = []
   if (activeVault.value) parts.push(activeVault.value.name)
@@ -1416,6 +1624,12 @@ async function loadAll() {
     folders.value = folderRows
     notes.value = noteRows
     vaults.value = vaultRows
+    try {
+      mindMaps.value = await listMindMaps(supabase, userId.value)
+    } catch (mindMapErr) {
+      console.error(mindMapErr)
+      mindMaps.value = []
+    }
 
     try {
       await rolloverOverdueNoteTodos(supabase, userId.value)
@@ -1468,9 +1682,20 @@ async function loadAll() {
         await selectNote(routeNoteId, { syncRoute: false })
       } else if (selectedNoteId.value && scopedNotes.some((n) => n.id === selectedNoteId.value)) {
         await selectNote(selectedNoteId.value, { syncRoute: false })
-      } else if (openTabs.value.some((tab) => tab.type === 'note' && ids.has(tab.id))) {
-        const firstTab = openTabs.value.find((tab) => tab.type === 'note' && ids.has(tab.id))
-        if (firstTab) await selectNote(firstTab.id)
+      } else if (
+        openTabs.value.some(
+          (tab) =>
+            (tab.type === 'note' && ids.has(tab.id)) ||
+            (tab.type === 'mindmap' && contextMindMaps.value.some((map) => map.id === tab.id)),
+        )
+      ) {
+        const firstTab = openTabs.value.find(
+          (tab) =>
+            (tab.type === 'note' && ids.has(tab.id)) ||
+            (tab.type === 'mindmap' && contextMindMaps.value.some((map) => map.id === tab.id)),
+        )
+        if (firstTab?.type === 'mindmap') await openMindMap(firstTab.id, { openTab: false })
+        else if (firstTab) await selectNote(firstTab.id)
       } else {
         const tutorial = scopedNotes.find((n) => n.system_key === 'markdown-tutorial')
         const first =
@@ -1535,7 +1760,19 @@ async function onDraftStatusChange() {
 
 async function selectNote(noteId, { syncRoute = true, openTab = true, newTab = false } = {}) {
   if (!noteId || !userId.value) return
+  if (mindMaps.value.some((map) => map.id === noteId)) {
+    await openMindMap(noteId, { newTab })
+    return
+  }
   auteurWorldViewOpen.value = false
+  const previousMindMapId = mindMapOpen.value ? selectedMindMapId.value : null
+  if (previousMindMapId) {
+    await mindMapWorkspaceRef.value?.flushSave?.()
+  }
+  mindMapOpen.value = false
+  selectedMindMapId.value = null
+  mindMapTitle.value = ''
+  mindMapSaveLabel.value = ''
 
   const listed = notes.value.find((note) => note.id === noteId)
   if (listed && (listed.vault_id ?? null) !== (activeVaultId.value ?? null)) {
@@ -1545,7 +1782,7 @@ async function selectNote(noteId, { syncRoute = true, openTab = true, newTab = f
     pruneOpenTabsForContext()
   }
 
-  const previousNoteId = selectedNoteId.value
+  const previousNoteId = selectedNoteId.value || previousMindMapId
   const wasGraphView = isGraphView.value
 
   if (selectedNoteId.value && selectedNoteId.value !== noteId) {
@@ -1620,6 +1857,11 @@ async function selectNote(noteId, { syncRoute = true, openTab = true, newTab = f
 }
 
 function onTreeSelectNote(noteId, event) {
+  if (mindMaps.value.some((map) => map.id === noteId)) {
+    const newTab = Boolean(event?.ctrlKey || event?.metaKey)
+    void openMindMap(noteId, { newTab })
+    return
+  }
   const newTab = Boolean(event?.ctrlKey || event?.metaKey)
   void selectNote(noteId, { newTab })
 }
@@ -1637,12 +1879,23 @@ function onTreeSearchOccurrence(payload) {
 function openNoteInNewTab(noteId) {
   closeEditorContextMenu()
   if (!noteId) return
+  if (mindMaps.value.some((map) => map.id === noteId)) {
+    void openMindMap(noteId, { newTab: true })
+    return
+  }
   void selectNote(noteId, { newTab: true })
 }
 
 async function openGraphView() {
   auteurWorldViewOpen.value = false
   auteurWorkspaceOpen.value = false
+  if (mindMapOpen.value) {
+    await mindMapWorkspaceRef.value?.flushSave?.()
+  }
+  mindMapOpen.value = false
+  selectedMindMapId.value = null
+  mindMapTitle.value = ''
+  mindMapSaveLabel.value = ''
   if (selectedNoteId.value) {
     stashCurrentNoteSession()
     if (dirty.value) await flushSave()
@@ -1776,10 +2029,14 @@ const promptTitle = computed(() => {
       return 'Nouveau dossier'
     case 'note':
       return 'Nouvelle note'
+    case 'mindmap':
+      return 'Nouvelle Mind Map'
     case 'rename-folder':
       return 'Renommer le dossier'
     case 'rename-note':
       return 'Renommer la note'
+    case 'rename-mindmap':
+      return 'Renommer la Mind Map'
     default:
       return 'Saisie'
   }
@@ -1842,6 +2099,36 @@ async function submitPrompt() {
       closePrompt(true)
       await selectNote(note.id)
       return
+    } else if (promptKind.value === 'mindmap') {
+      const map = await withTimeout(
+        createMindMap(supabase, userId.value, {
+          titre: value,
+          folderId: promptParentId.value,
+          vaultId: activeVaultId.value,
+        }),
+        25_000,
+        'Création trop longue. Réessaie.',
+      )
+      mindMaps.value = [
+        {
+          id: map.id,
+          titre: map.titre,
+          folderId: map.folderId,
+          vaultId: map.vaultId,
+          isPinned: Boolean(map.isPinned),
+          createdAt: map.createdAt,
+          updatedAt: map.updatedAt,
+        },
+        ...mindMaps.value,
+      ]
+      if (promptParentId.value) {
+        const next = new Set(expandedFolderIds.value)
+        next.add(promptParentId.value)
+        expandedFolderIds.value = next
+      }
+      closePrompt(true)
+      await openMindMap(map.id)
+      return
     } else if (promptKind.value === 'rename-folder' && promptTargetId.value) {
       const current = folders.value.find((folder) => folder.id === promptTargetId.value)
       if (siblingFolderExists(value, current?.parent_id ?? null, promptTargetId.value)) {
@@ -1867,6 +2154,19 @@ async function submitPrompt() {
         draftTitle.value = note.title
         selectedNote.value = note
       }
+    } else if (promptKind.value === 'rename-mindmap' && promptTargetId.value) {
+      const map = await withTimeout(
+        updateMindMap(supabase, userId.value, promptTargetId.value, { titre: value }),
+        25_000,
+        'Renommage trop long. Réessaie.',
+      )
+      mindMaps.value = mindMaps.value.map((item) =>
+        item.id === map.id ? { ...item, titre: map.titre } : item,
+      )
+      if (selectedMindMapId.value === map.id) {
+        mindMapTitle.value = map.titre
+        mindMapWorkspaceRef.value?.setMapTitle?.(map.titre)
+      }
     } else {
       promptError.value = 'Action inconnue.'
       return
@@ -1882,6 +2182,42 @@ async function submitPrompt() {
 }
 
 async function onDeleteNote(noteId) {
+  const mindMap = mindMaps.value.find((item) => item.id === noteId)
+  if (mindMap && userId.value) {
+    const ok = await askConfirm({
+      title: 'Supprimer la Mind Map',
+      message: `Supprimer la Mind Map « ${mindMap.titre} » ?\nCette action est définitive.`,
+      confirmLabel: 'Supprimer',
+      danger: true,
+    })
+    if (!ok) return
+    try {
+      await mindMapWorkspaceRef.value?.flushSave?.()
+      await deleteMindMap(supabase, userId.value, noteId)
+      mindMaps.value = mindMaps.value.filter((item) => item.id !== noteId)
+      const wasSelected = selectedMindMapId.value === noteId || activeTabKey.value === `mindmap:${noteId}`
+      const tabIndex = openTabs.value.findIndex((tab) => tab.type === 'mindmap' && tab.id === noteId)
+      openTabs.value = openTabs.value.filter((tab) => !(tab.type === 'mindmap' && tab.id === noteId))
+      persistOpenTabs()
+      if (selectedMindMapId.value === noteId) {
+        mindMapOpen.value = false
+        selectedMindMapId.value = null
+        mindMapTitle.value = ''
+        mindMapSaveLabel.value = ''
+      }
+      if (wasSelected) {
+        const fallback =
+          openTabs.value[Math.min(Math.max(tabIndex, 0), openTabs.value.length - 1)] ??
+          openTabs.value[0] ??
+          null
+        if (fallback) await activateTab(fallback)
+      }
+    } catch (err) {
+      console.error(err)
+      errorMessage.value = err.message || 'Impossible de supprimer la Mind Map.'
+    }
+    return
+  }
   const note = notes.value.find((n) => n.id === noteId)
   if (!note || !userId.value) return
   const ok = await askConfirm({
@@ -1943,7 +2279,29 @@ async function onDeleteFolder(folderId) {
     ])
     folders.value = folderRows
     notes.value = noteRows
+    try {
+      mindMaps.value = await listMindMaps(supabase, userId.value)
+    } catch (mindMapErr) {
+      console.error(mindMapErr)
+    }
+    const selectedMapGone =
+      Boolean(selectedMindMapId.value) &&
+      !mindMaps.value.some((map) => map.id === selectedMindMapId.value)
+    if (selectedMapGone) {
+      mindMapOpen.value = false
+      selectedMindMapId.value = null
+      mindMapTitle.value = ''
+      mindMapSaveLabel.value = ''
+    }
     pruneOpenTabs(noteRows)
+    if (selectedMapGone) {
+      const fallback = openTabs.value[0] ?? null
+      if (fallback) await activateTab(fallback)
+      else {
+        clearSelection()
+        await navigateToNotesHome()
+      }
+    }
 
     const survivingSessions = { ...noteSessions.value }
     for (const id of Object.keys(survivingSessions)) {
@@ -1983,6 +2341,29 @@ async function onMoveNoteFolder() {
  */
 async function moveNoteToFolder(noteId, folderId = null) {
   if (!userId.value || !noteId) return
+  const mindMap = mindMaps.value.find((item) => item.id === noteId)
+  if (mindMap) {
+    const nextFolderId = folderId || null
+    if ((mindMap.folderId ?? null) === nextFolderId) return
+    if (nextFolderId) {
+      const folder = folders.value.find((item) => item.id === nextFolderId)
+      if (!folder) return
+      if ((folder.vault_id ?? null) !== (mindMap.vaultId ?? null)) {
+        errorMessage.value = 'Impossible de déplacer une Mind Map vers un autre coffre.'
+        return
+      }
+    }
+    try {
+      const updated = await updateMindMap(supabase, userId.value, noteId, { folderId: nextFolderId })
+      mindMaps.value = mindMaps.value.map((item) =>
+        item.id === noteId ? { ...item, folderId: updated.folderId } : item,
+      )
+    } catch (err) {
+      console.error(err)
+      errorMessage.value = err.message || 'Impossible de déplacer la Mind Map.'
+    }
+    return
+  }
   const note = notes.value.find((item) => item.id === noteId)
   if (!note) return
 
@@ -2046,6 +2427,20 @@ function onTreeMoveNote({ noteId, folderId }) {
  */
 async function toggleNotePinned(noteId) {
   if (!userId.value || !noteId) return
+  const mindMap = mindMaps.value.find((item) => item.id === noteId)
+  if (mindMap) {
+    const nextPinned = !mindMap.isPinned
+    try {
+      const updated = await updateMindMap(supabase, userId.value, noteId, { isPinned: nextPinned })
+      mindMaps.value = mindMaps.value.map((item) =>
+        item.id === noteId ? { ...item, isPinned: Boolean(updated.isPinned) } : item,
+      )
+    } catch (err) {
+      console.error(err)
+      errorMessage.value = err.message || 'Impossible de modifier l’épingle.'
+    }
+    return
+  }
   const note = notes.value.find((item) => item.id === noteId)
   if (!note) return
   const nextPinned = !note.is_pinned
@@ -2785,6 +3180,12 @@ function onPreviewContextMenu(event) {
 
 function onTreeNoteContextMenu({ noteId, event }) {
   if (!noteId || !event) return
+  const mindMap = mindMaps.value.find((item) => item.id === noteId)
+  if (mindMap) {
+    openSidebarMenu(event, mindMap.folderId ?? null)
+    sidebarMenu.value = { ...sidebarMenu.value, mapId: mindMap.id, mapTitle: mindMap.titre }
+    return
+  }
   const note = notes.value.find((item) => item.id === noteId)
   if (!note) return
   const isCurrent =
@@ -3406,6 +3807,10 @@ function onTreeRenameFolder(folder) {
 }
 
 function onTreeRenameNote(note) {
+  if (note?.type === 'mindmap' || mindMaps.value.some((item) => item.id === note?.id)) {
+    openPrompt('rename-mindmap', { targetId: note.id, initial: note.title })
+    return
+  }
   openPrompt('rename-note', { targetId: note.id, initial: note.title })
 }
 
@@ -3883,6 +4288,7 @@ watch(draftFolderId, (value) => {
           @dragover="onTreeRootDragOver"
           @dragleave="onTreeRootDragLeave"
           @drop="onTreeRootDrop"
+          @contextmenu="onSidebarContextMenu"
         >
           <p v-if="treeRootDropActive" class="notes-page__tree-drop-hint">
             {{ treeRootDropFiles ? 'Déposer les images JPG ou PNG ici' : 'Déposer ici pour sortir du dossier' }}
@@ -3892,7 +4298,7 @@ watch(draftFolderId, (value) => {
             :key="`${node.type}-${node.id}`"
             :node="node"
             :depth="0"
-            :selected-note-id="selectedNoteId"
+            :selected-note-id="sidebarSelectedId"
             :is-folder-expanded="isFolderExpanded"
             :search-active="Boolean(treeQuery.trim())"
             :search-query="treeQuery.trim()"
@@ -3905,6 +4311,7 @@ watch(draftFolderId, (value) => {
             @delete-note="onDeleteNote"
             @delete-folder="onDeleteFolder"
             @note-context-menu="onTreeNoteContextMenu"
+            @folder-context-menu="onTreeFolderContextMenu"
             @move-note="onTreeMoveNote"
             @toggle-pin="toggleNotePinned"
             @open-search-occurrence="onTreeSearchOccurrence"
@@ -3964,6 +4371,32 @@ watch(draftFolderId, (value) => {
         @select-note="onTreeSelectNote"
         @update:filters="onGraphFiltersUpdate"
       />
+
+      <template v-else-if="mindMapOpen && mindMapEnabled && selectedMindMapId">
+        <header class="notes-page__editor-header">
+          <input
+            :value="mindMapTitle"
+            type="text"
+            class="notes-page__title-input"
+            maxlength="200"
+            placeholder="Titre de la Mind Map"
+            @input="onMindMapTitleInput"
+          />
+          <p v-if="mindMapSaveLabel" class="notes-page__reading">{{ mindMapSaveLabel }}</p>
+        </header>
+        <NotesMindMapWorkspace
+          ref="mindMapWorkspaceRef"
+          :user-id="userId"
+          :map-id="selectedMindMapId"
+          :notes="contextNotes"
+          :enable-wiki-links="isExtEnabled('wikilinks')"
+          @close="closeMindMapView"
+          @open-note="onMindMapOpenNote"
+          @updated="onMindMapUpdated"
+          @update:title="onMindMapTitleUpdate"
+          @status="mindMapSaveLabel = $event"
+        />
+      </template>
 
       <NotesAuteurWorkspace
         v-else-if="auteurWorldViewOpen && auteurEnabled"
@@ -4212,6 +4645,48 @@ watch(draftFolderId, (value) => {
         </form>
       </div>
     </Teleport>
+
+    <div
+      v-if="sidebarMenu"
+      class="notes-sidebar-menu"
+      :style="{ left: `${sidebarMenu.x}px`, top: `${sidebarMenu.y}px` }"
+      @contextmenu.prevent
+    >
+      <button
+        v-if="sidebarMenu.mapId"
+        type="button"
+        @click="openPrompt('rename-mindmap', { targetId: sidebarMenu.mapId, initial: sidebarMenu.mapTitle }); closeSidebarMenu()"
+      >
+        Renommer
+      </button>
+      <button
+        v-if="sidebarMenu.mapId"
+        type="button"
+        @click="onDeleteNote(sidebarMenu.mapId); closeSidebarMenu()"
+      >
+        Supprimer
+      </button>
+      <button
+        type="button"
+        @click="openPrompt('note', { parentId: sidebarMenu.folderId }); closeSidebarMenu()"
+      >
+        Nouvelle note
+      </button>
+      <button
+        v-if="mindMapEnabled"
+        type="button"
+        @click="openPrompt('mindmap', { parentId: sidebarMenu.folderId }); closeSidebarMenu()"
+      >
+        + Nouvelle Mind Map
+      </button>
+      <button
+        type="button"
+        @click="openPrompt('folder', { parentId: sidebarMenu.folderId }); closeSidebarMenu()"
+      >
+        Nouveau dossier
+      </button>
+    </div>
+    <div v-if="sidebarMenu" class="notes-sidebar-menu__backdrop" @click="closeSidebarMenu" @contextmenu.prevent="closeSidebarMenu" />
 
     <AppConfirmDialog
       :open="confirmState.open"
@@ -5022,6 +5497,41 @@ watch(draftFolderId, (value) => {
   padding: 0.75rem;
   color: #6d5a7e;
   font-size: 0.8rem;
+}
+
+.notes-sidebar-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 190px;
+  padding: 0.3rem;
+  border: 1px solid #e0d4ee;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(70, 40, 100, 0.16);
+  display: flex;
+  flex-direction: column;
+}
+
+.notes-sidebar-menu button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.4rem 0.55rem;
+  border-radius: 8px;
+  color: #3d3150;
+  font: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.notes-sidebar-menu button:hover {
+  background: #f3eaf8;
+}
+
+.notes-sidebar-menu__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
 }
 
 .notes-page__tree-status--error {

@@ -140,18 +140,20 @@ function onSave() {
           </li>
         </ul>
 
-        <h3 class="auteur-settings__group-title">Au niveau du coffre</h3>
-        <ul class="auteur-settings__modules">
-          <li v-for="mod in worldModules" :key="mod.id">
-            <label class="auteur-settings__mod">
-              <input v-model="moduleToggles[mod.id]" type="checkbox" />
-              <span>
-                <strong>{{ mod.name }}</strong>
-                <small>{{ mod.description }}</small>
-              </span>
-            </label>
-          </li>
-        </ul>
+        <template v-if="worldModules.length">
+          <h3 class="auteur-settings__group-title">Au niveau du coffre</h3>
+          <ul class="auteur-settings__modules">
+            <li v-for="mod in worldModules" :key="mod.id">
+              <label class="auteur-settings__mod">
+                <input v-model="moduleToggles[mod.id]" type="checkbox" />
+                <span>
+                  <strong>{{ mod.name }}</strong>
+                  <small>{{ mod.description }}</small>
+                </span>
+              </label>
+            </li>
+          </ul>
+        </template>
 
         <section class="auteur-settings__block">
           <h3>Exclusions</h3>

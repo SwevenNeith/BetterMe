@@ -2,7 +2,7 @@
  * Suite « Auteur » — modules (sous-extensions) et préférences.
  */
 
-/** @typedef {'tenses'|'genealogy'} AuteurModuleId */
+/** @typedef {'tenses'} AuteurModuleId */
 /** @typedef {'note'|'world'} AuteurModuleScope */
 
 /**
@@ -26,16 +26,6 @@ export const AUTEUR_MODULES = [
       'Si la majorité du texte est au passé, les verbes au présent sont soulignés. Si la majorité est au présent, ce sont les passés qui sont signalés.\n\nLa suggestion (imparfait ou présent) se remplace en un clic. C’est une aide, pas une correction certaine.',
     defaultEnabled: false,
     scope: 'note',
-  },
-  {
-    id: 'genealogy',
-    name: 'Arbre & relations',
-    shortName: 'Arbre',
-    description: 'Arbre généalogique et graphe de relations depuis les fiches.',
-    details:
-      'Deux vues : arbre (générations, unions, adoptions) et graphe (alliés, ennemis, amours…).\n\nAccessible au niveau du coffre (pas lié à une note). Détecte les incohérences d’âge / de parenté.',
-    defaultEnabled: false,
-    scope: 'world',
   },
 ]
 
