@@ -223,7 +223,7 @@ function nodeHits(points, boxes, edge, bodies) {
 }
 
 function labelHitsNode(point, boxes) {
-  return boxes.some((box) => point.x >= box.x - 18 && point.x <= box.right + 18 && point.y >= box.y - 12 && point.y <= box.bottom + 12)
+  return boxes.some((box) => point.x >= box.x - 28 && point.x <= box.right + 28 && point.y >= box.y - 16 && point.y <= box.bottom + 16)
 }
 
 function handleCandidates(source, target) {
@@ -490,8 +490,8 @@ export function mindMapContentBounds(nodes, edges) {
       labelT: route.labelT,
       labelShift: route.labelShift,
     })
-    include(geometry.labelX - 36, geometry.labelY - 16)
-    include(geometry.labelX + 36, geometry.labelY + 16)
+    include(geometry.labelX - 52, geometry.labelY - 20)
+    include(geometry.labelX + 52, geometry.labelY + 20)
   }
   if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0 }
   const pad = 28

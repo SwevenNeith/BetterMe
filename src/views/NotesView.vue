@@ -473,6 +473,13 @@ function isExtEnabled(extensionId) {
 const auteurEnabled = computed(() => isExtEnabled(AUTEUR_EXTENSION_ID))
 const mindMapEnabled = computed(() => isExtEnabled('mind-map'))
 
+const mindMapVisible = computed(() => {
+  if (!mindMapOpen.value || !mindMapEnabled.value || !selectedMindMapId.value) return false
+  const map = mindMaps.value.find((item) => item.id === selectedMindMapId.value)
+  if (!map) return true
+  return (map.vaultId ?? null) === (activeVaultId.value ?? null)
+})
+
 const auteurEnabledModules = computed(() =>
   Object.fromEntries(
     AUTEUR_MODULE_IDS.map((id) => [id, isExtEnabled(`auteur-${id}`)]),
@@ -562,8 +569,19 @@ function onMindMapTitleUpdate(value) {
   mindMapTitle.value = value || ''
 }
 
+async function closeOpenMindMap() {
+  if (!mindMapOpen.value && !selectedMindMapId.value) return
+  await mindMapWorkspaceRef.value?.flushSave?.()
+  mindMapOpen.value = false
+  selectedMindMapId.value = null
+  mindMapTitle.value = ''
+  mindMapSaveLabel.value = ''
+}
+
 async function openMindMap(mapId, { openTab = true, newTab = false } = {}) {
   if (!mindMapEnabled.value || !mapId) return
+  const listedMap = mindMaps.value.find((map) => map.id === mapId)
+  if (listedMap && (listedMap.vaultId ?? null) !== (activeVaultId.value ?? null)) return
   const previousId = selectedNoteId.value || (mindMapOpen.value ? selectedMindMapId.value : null)
   const wasGraphView = isGraphView.value
   if (selectedNoteId.value && selectedNoteId.value !== mapId) {
@@ -1491,6 +1509,7 @@ async function openVault(vaultId, { syncRoute = true } = {}) {
     stashCurrentNoteSession()
     if (dirty.value) await flushSave()
   }
+  await closeOpenMindMap()
 
   activeVaultId.value = vaultId
   if (userId.value) {
@@ -1511,6 +1530,7 @@ async function leaveVault({ syncRoute = true } = {}) {
     stashCurrentNoteSession()
     if (dirty.value) await flushSave()
   }
+  await closeOpenMindMap()
 
   activeVaultId.value = null
   if (userId.value) {
@@ -1588,6 +1608,7 @@ async function onDeleteVault(vaultId) {
 
   try {
     if (activeVaultId.value === vaultId) {
+      await closeOpenMindMap()
       activeVaultId.value = null
       clearSelection()
     }
@@ -3913,6 +3934,7 @@ watch(
       stashCurrentNoteSession()
       if (dirty.value) await flushSave()
     }
+    await closeOpenMindMap()
     activeVaultId.value = nextVaultId
     if (!userId.value) return
     openTabs.value = loadPersistedOpenTabs(userId.value)
@@ -4372,7 +4394,7 @@ watch(draftFolderId, (value) => {
         @update:filters="onGraphFiltersUpdate"
       />
 
-      <template v-else-if="mindMapOpen && mindMapEnabled && selectedMindMapId">
+      <template v-else-if="mindMapVisible">
         <header class="notes-page__editor-header">
           <input
             :value="mindMapTitle"

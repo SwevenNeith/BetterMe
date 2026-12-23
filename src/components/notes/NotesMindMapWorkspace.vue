@@ -141,6 +141,8 @@ function syncFlow() {
     }))
   const visibleEdges = visibleMindMapEdges(nodes.value, edges.value)
   const routes = new Map(routeMindMapEdges(nodes.value, visibleEdges).map((route) => [route.id, route]))
+  const selectedIds = new Set(selectedNodeIds.value)
+  if (editingNodeId.value) selectedIds.add(editingNodeId.value)
   flowEdges.value = visibleEdges.map((edge) => {
     const route = routes.get(edge.id) || {
       sourceHandle: edge.sourceHandle,
@@ -149,6 +151,8 @@ function syncFlow() {
       labelT: 0.5,
       labelShift: 0,
     }
+    const emphasized =
+      selectedEdgeId.value === edge.id || selectedIds.has(edge.source) || selectedIds.has(edge.target)
     return {
       id: edge.id,
       source: edge.source,
@@ -164,10 +168,16 @@ function syncFlow() {
         labelT: route.labelT,
         labelShift: route.labelShift,
         arrow: edge.arrow !== false,
-        stroke: resolveMindMapEdgeStroke(edge.color, {
-          selected: selectedEdgeId.value === edge.id,
-          dark: darkCanvas.value,
-        }),
+        emphasized,
+        strokeWidth: emphasized ? 3.2 : 2.5,
+        stroke: emphasized
+          ? darkCanvas.value
+            ? '#ffb15a'
+            : '#e4572e'
+          : resolveMindMapEdgeStroke(edge.color, {
+              selected: false,
+              dark: darkCanvas.value,
+            }),
         editing: editingEdgeId.value === edge.id,
         editSeed: editingEdgeId.value === edge.id ? editSeed.value : '',
         onCommitLabel: commitEdgeLabel,
@@ -457,6 +467,7 @@ function cancelNodeEdit(id) {
 
 function startEdit(id, field = 'text', seed = '') {
   selectedNodeId.value = id
+  selectedNodeIds.value = [id]
   selectedEdgeId.value = null
   editingEdgeId.value = null
   editingNodeId.value = id

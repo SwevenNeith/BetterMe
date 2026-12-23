@@ -34,9 +34,11 @@ const path = computed(() =>
   }),
 )
 
+const emphasized = computed(() => Boolean(props.selected || props.data?.emphasized))
+
 const edgeStyle = computed(() => ({
-  stroke: props.data?.stroke || (props.selected ? '#3a2158' : '#5a3480'),
-  strokeWidth: props.selected ? 3.2 : 2.5,
+  stroke: props.data?.stroke || (emphasized.value ? '#e4572e' : '#5a3480'),
+  strokeWidth: props.data?.strokeWidth || (emphasized.value ? 3.2 : 2.5),
   strokeDasharray: props.data?.dashed ? '7 5' : undefined,
 }))
 
@@ -86,6 +88,7 @@ function onKeydown(event) {
     <div
       v-if="data?.editing || data?.label"
       class="mm-edge-label nodrag nopan"
+      :class="{ 'mm-edge-label--active': data?.emphasized }"
       :style="{
         transform: `translate(-50%, -50%) translate(${path.labelX}px, ${path.labelY}px)`,
       }"
@@ -113,16 +116,24 @@ function onKeydown(event) {
 .mm-edge-label {
   position: absolute;
   pointer-events: all;
-  padding: 0.1rem 0.35rem;
+  padding: 0.16rem 0.48rem;
   border-radius: 999px;
   background: #fff;
-  border: 1px solid #e0d4ee;
-  color: #5c4570;
-  font-size: 0.72rem;
+  border: 1px solid #c4aed6;
+  color: #3a2750;
+  font-size: 0.84rem;
+  font-weight: 650;
+  line-height: 1.2;
+  box-shadow: 0 1px 4px rgba(70, 40, 100, 0.14);
+}
+
+.mm-edge-label--active {
+  border-color: #e4572e;
+  color: #9a3412;
 }
 
 .mm-edge-label__input {
-  width: 7rem;
+  width: 7.5rem;
   border: 0;
   background: transparent;
   color: inherit;
@@ -133,8 +144,14 @@ function onKeydown(event) {
 @media (prefers-color-scheme: dark) {
   .mm-edge-label {
     background: #2a2238;
-    border-color: rgba(213, 181, 234, 0.28);
-    color: #f3eaf8;
+    border-color: rgba(230, 212, 242, 0.55);
+    color: #f7eefc;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+
+  .mm-edge-label--active {
+    border-color: #ffb15a;
+    color: #ffd7a8;
   }
 }
 </style>
