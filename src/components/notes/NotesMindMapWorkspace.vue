@@ -31,6 +31,7 @@ import {
 import { mindMapContentBounds, routeMindMapEdges } from '../../utils/notes/mindMapEdgeRoute.js'
 import { layoutMindMapNodes } from '../../utils/notes/mindMapLayout.js'
 import { renderMindMapWikiHtml } from '../../utils/notes/mindMapWiki.js'
+import { findMindMapNodesByText, findMindMapNodesWithSameText } from '../../utils/notes/mindMapSearch.js'
 import NotesMindMapNode from './NotesMindMapNode.vue'
 import NotesMindMapEdge from './NotesMindMapEdge.vue'
 
@@ -70,6 +71,16 @@ const editSeed = ref('')
 const saveStatus = ref('')
 const saveError = ref('')
 const connectFromId = ref(null)
+const linkSearchFromId = ref(null)
+const linkSearchPoint = ref(null)
+const linkSearchQuery = ref('')
+const linkSearchIndex = ref(0)
+const linkSearchEl = ref(null)
+const bubbleSearchOpen = ref(false)
+const bubbleSearchQuery = ref('')
+const bubbleSearchIndex = ref(0)
+const bubbleSearchEl = ref(null)
+const duplicateNotice = ref(null)
 const coarsePointer = ref(false)
 const darkCanvas = ref(
   typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
@@ -90,6 +101,17 @@ const canUngroup = computed(() =>
   nodes.value.some((node) => selectedNodeIds.value.includes(node.id) && node.groupId),
 )
 const selectedEdge = computed(() => edges.value.find((edge) => edge.id === selectedEdgeId.value) || null)
+const linkSearchMatches = computed(() =>
+  findMindMapNodesByText(nodes.value, linkSearchQuery.value, { excludeId: linkSearchFromId.value }),
+)
+const linkSearchExact = computed(() =>
+  findMindMapNodesWithSameText(nodes.value, linkSearchQuery.value, { excludeId: linkSearchFromId.value }),
+)
+const linkSearchCanCreate = computed(() => {
+  const query = linkSearchQuery.value.trim()
+  return Boolean(linkSearchFromId.value && query && !linkSearchExact.value.length)
+})
+const bubbleSearchMatches = computed(() => findMindMapNodesByText(nodes.value, bubbleSearchQuery.value))
 const menuNode = computed(() =>
   menu.value?.kind === 'node' ? nodes.value.find((node) => node.id === menu.value.id) || null : null,
 )
@@ -430,6 +452,191 @@ function commitNodeText(id, text) {
     editingField.value = ''
     editSeed.value = ''
   }
+  const duplicates = findMindMapNodesWithSameText(nodes.value, text, { excludeId: id })
+  duplicateNotice.value = duplicates.length
+    ? {
+        nodeId: id,
+        text: String(text || '').trim(),
+        ids: duplicates.map((item) => item.id),
+        types: [...new Set(duplicates.map((item) => item.typeLabel || 'Type'))],
+      }
+    : null
+}
+
+function closeLinkSearch() {
+  linkSearchFromId.value = null
+  linkSearchPoint.value = null
+  linkSearchQuery.value = ''
+  linkSearchIndex.value = 0
+}
+
+function linkSearchAnchor(nodeId) {
+  const workspace = document.querySelector('.mm__workspace')
+  const node = workspace?.querySelector(`.vue-flow__node[data-id="${CSS.escape(nodeId)}"]`)
+  if (!workspace || !node) return null
+  const host = workspace.getBoundingClientRect()
+  const rect = node.getBoundingClientRect()
+  const width = 190
+  const gap = 8
+  let x = rect.right - host.left + gap
+  let y = rect.top - host.top
+  if (x + width > host.width - gap) x = rect.left - host.left - width - gap
+  if (x < gap) x = gap
+  if (y < gap) y = gap
+  if (y > host.height - 48) y = Math.max(gap, host.height - 48)
+  return { x, y }
+}
+
+async function openLinkSearch(nodeId) {
+  if (!nodeId) return
+  closeMenu()
+  bubbleSearchOpen.value = false
+  connectFromId.value = null
+  linkSearchFromId.value = nodeId
+  linkSearchPoint.value = linkSearchAnchor(nodeId)
+  linkSearchQuery.value = ''
+  linkSearchIndex.value = 0
+  await nextTick()
+  linkSearchPoint.value = linkSearchAnchor(nodeId) || linkSearchPoint.value
+  linkSearchEl.value?.focus()
+}
+
+function linkToExistingNode(targetId) {
+  const sourceId = linkSearchFromId.value
+  if (!sourceId || !targetId || sourceId === targetId) return
+  onConnect({ source: sourceId, target: targetId })
+  const target = nodes.value.find((node) => node.id === targetId)
+  closeLinkSearch()
+  if (target) {
+    selectedNodeId.value = target.id
+    selectedNodeIds.value = [target.id]
+    void centerOnNode(target)
+  }
+}
+
+function createLinkedNodeFromSearch() {
+  const source = nodes.value.find((node) => node.id === linkSearchFromId.value)
+  const text = linkSearchQuery.value.trim()
+  if (!source || !text) return
+  const existing = findMindMapNodesWithSameText(nodes.value, text, { excludeId: source.id })
+  if (existing.length) {
+    linkToExistingNode(existing[0].id)
+    return
+  }
+  closeLinkSearch()
+  const node = addNodeAt({ x: source.x + 260, y: source.y + 24 }, { parentId: source.id, text })
+  editingNodeId.value = null
+  editingField.value = ''
+  editSeed.value = ''
+  const duplicates = findMindMapNodesWithSameText(nodes.value, text, { excludeId: node.id })
+  duplicateNotice.value = duplicates.length
+    ? {
+        nodeId: node.id,
+        text,
+        ids: duplicates.map((item) => item.id),
+        types: [...new Set(duplicates.map((item) => item.typeLabel || 'Type'))],
+      }
+    : null
+}
+
+function confirmLinkSearch() {
+  if (linkSearchExact.value.length) {
+    const choice = linkSearchMatches.value[linkSearchIndex.value] || linkSearchExact.value[0]
+    linkToExistingNode(choice.id)
+    return
+  }
+  if (linkSearchMatches.value.length && !linkSearchCanCreate.value) {
+    linkToExistingNode(linkSearchMatches.value[linkSearchIndex.value].id)
+    return
+  }
+  if (linkSearchCanCreate.value && linkSearchIndex.value >= linkSearchMatches.value.length) {
+    createLinkedNodeFromSearch()
+    return
+  }
+  if (linkSearchMatches.value.length) {
+    linkToExistingNode(linkSearchMatches.value[linkSearchIndex.value].id)
+    return
+  }
+  createLinkedNodeFromSearch()
+}
+
+function onLinkSearchKeydown(event) {
+  const total = linkSearchMatches.value.length + (linkSearchCanCreate.value ? 1 : 0)
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (total) linkSearchIndex.value = (linkSearchIndex.value + 1) % total
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (total) linkSearchIndex.value = (linkSearchIndex.value - 1 + total) % total
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    confirmLinkSearch()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closeLinkSearch()
+  }
+}
+
+async function openBubbleSearch() {
+  closeMenu()
+  closeLinkSearch()
+  bubbleSearchOpen.value = true
+  bubbleSearchQuery.value = ''
+  bubbleSearchIndex.value = 0
+  await nextTick()
+  bubbleSearchEl.value?.focus()
+}
+
+function closeBubbleSearch() {
+  bubbleSearchOpen.value = false
+  bubbleSearchQuery.value = ''
+  bubbleSearchIndex.value = 0
+}
+
+function revealBubble(nodeId) {
+  const node = nodes.value.find((item) => item.id === nodeId)
+  if (!node) return
+  selectedNodeId.value = node.id
+  selectedNodeIds.value = [node.id]
+  selectedEdgeId.value = null
+  closeBubbleSearch()
+  void centerOnNode(node)
+}
+
+function onBubbleSearchKeydown(event) {
+  const total = bubbleSearchMatches.value.length
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (total) bubbleSearchIndex.value = (bubbleSearchIndex.value + 1) % total
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (total) bubbleSearchIndex.value = (bubbleSearchIndex.value - 1 + total) % total
+  } else if (event.key === 'Enter') {
+    event.preventDefault()
+    const match = bubbleSearchMatches.value[bubbleSearchIndex.value]
+    if (match) revealBubble(match.id)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    closeBubbleSearch()
+  }
+}
+
+function ignoreDuplicate() {
+  duplicateNotice.value = null
+}
+
+function deleteNewDuplicate() {
+  const id = duplicateNotice.value?.nodeId
+  duplicateNotice.value = null
+  if (!id || !nodes.value.some((node) => node.id === id)) return
+  pushHistory()
+  nodes.value = nodes.value.filter((node) => node.id !== id)
+  edges.value = edges.value.filter((edge) => edge.source !== id && edge.target !== id)
+  if (selectedNodeId.value === id || selectedNodeIds.value.includes(id)) {
+    selectedNodeId.value = null
+    selectedNodeIds.value = selectedNodeIds.value.filter((item) => item !== id)
+  }
+  scheduleSave()
 }
 
 function commitNodeType(id, label) {
@@ -686,7 +893,7 @@ function onConnect(connection) {
 }
 
 function onNodeClick({ node }) {
-  closeMenu()
+  closeFloatingPanels()
   if (connectFromId.value) {
     if (connectFromId.value !== node.id) {
       onConnect({ source: connectFromId.value, target: node.id })
@@ -713,8 +920,21 @@ function onEdgeDblClick({ edge, event }) {
   startEdgeLabelEdit(edge.id)
 }
 
-function onPaneClick() {
+function closeFloatingPanels() {
   closeMenu()
+  closeLinkSearch()
+  closeBubbleSearch()
+}
+
+function onDocumentPointerDown(event) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('.mm-search, .mm-menu, [aria-label="Rechercher une bulle"]')) return
+  closeFloatingPanels()
+}
+
+function onPaneClick() {
+  closeFloatingPanels()
   if (editingNodeId.value || editingEdgeId.value) return
   selectedNodeId.value = null
   selectedNodeIds.value = []
@@ -919,6 +1139,9 @@ function onKeydown(event) {
   if (!currentId.value) return
   if (event.key === 'Escape') {
     closeMenu()
+    closeLinkSearch()
+    closeBubbleSearch()
+    duplicateNotice.value = null
     editingNodeId.value = null
     editingField.value = ''
     editingEdgeId.value = null
@@ -988,10 +1211,12 @@ onMounted(() => {
   onDarkChange()
   darkQuery.addEventListener('change', onDarkChange)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('pointerdown', onDocumentPointerDown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('pointerdown', onDocumentPointerDown)
   mediaQuery?.removeEventListener('change', onMediaChange)
   darkQuery?.removeEventListener('change', onDarkChange)
   if (saveTimer) clearTimeout(saveTimer)
@@ -1007,35 +1232,80 @@ defineExpose({ flushSave, setMapTitle })
     <p v-if="saveError" class="mm__error">{{ saveError }}</p>
 
     <div class="mm__workspace">
-      <div class="mm__tools">
-        <button type="button" class="mm__btn" @click="addRootNode()">Bloc</button>
-        <button
-          type="button"
-          class="mm__btn"
-          :disabled="!selectedNodeIds.length && !selectedEdge"
-          @click="deleteSelection"
-        >
-          Supprimer
-        </button>
-        <button type="button" class="mm__btn" :disabled="!canGroup" @click="groupSelection">Grouper</button>
-        <button type="button" class="mm__btn" :disabled="!canUngroup" @click="ungroupSelection">Dégrouper</button>
-        <button
-          type="button"
-          class="mm__btn"
-          :class="{ 'mm__btn--primary': connectFromId }"
-          :disabled="!selectedNode"
-          @click="connectFromId = selectedNodeId"
-        >
-          Relier
-        </button>
-        <button type="button" class="mm__btn" @click="reorganize">Réorganiser</button>
-        <button type="button" class="mm__btn" :disabled="!history.length" @click="undo">Annuler</button>
-        <button type="button" class="mm__btn" :disabled="!future.length" @click="redo">Rétablir</button>
-      </div>
       <p v-if="coarsePointer" class="mm__hint">
-        Touche une bulle pour la sélectionner. Clic droit ou appui long pour le menu. Relier : choisis une bulle, puis Relier, puis la cible.
+        Touche une bulle pour la sélectionner. Clic droit ou appui long pour le menu.
       </p>
       <p v-if="connectFromId" class="mm__hint">Choisis la bulle d’arrivée.</p>
+      <p v-if="duplicateNotice" class="mm__notice">
+        Une bulle avec le texte « {{ duplicateNotice.text }} » existe déjà
+        <template v-if="duplicateNotice.types.length"> ({{ duplicateNotice.types.join(', ') }})</template>.
+        <button type="button" class="mm__notice-link" @click="deleteNewDuplicate">Supprimer la nouvelle</button>
+        <button type="button" class="mm__notice-link" @click="ignoreDuplicate">Ignorer</button>
+      </p>
+
+      <div v-if="bubbleSearchOpen" class="mm-search mm-search--side">
+        <input
+          ref="bubbleSearchEl"
+          v-model="bubbleSearchQuery"
+          type="search"
+          maxlength="200"
+          placeholder="Texte de la bulle"
+          aria-label="Rechercher une bulle"
+          @keydown="onBubbleSearchKeydown"
+          @input="bubbleSearchIndex = 0"
+        />
+        <p v-if="bubbleSearchQuery.trim() && !bubbleSearchMatches.length" class="mm-search__empty">
+          Aucune bulle ne correspond.
+        </p>
+        <button
+          v-for="(node, index) in bubbleSearchMatches"
+          :key="node.id"
+          type="button"
+          class="mm-search__item"
+          :class="{ 'mm-search__item--active': index === bubbleSearchIndex }"
+          @click="revealBubble(node.id)"
+        >
+          <span>{{ node.text }}</span>
+          <small>{{ node.typeLabel || 'Type' }}</small>
+        </button>
+      </div>
+
+      <div
+        v-if="linkSearchFromId"
+        class="mm-search mm-search--link"
+        :style="linkSearchPoint ? { left: `${linkSearchPoint.x}px`, top: `${linkSearchPoint.y}px` } : undefined"
+      >
+        <input
+          ref="linkSearchEl"
+          v-model="linkSearchQuery"
+          type="search"
+          maxlength="200"
+          placeholder="Nom de la bulle"
+          aria-label="Rechercher ou créer une bulle à relier"
+          @keydown="onLinkSearchKeydown"
+          @input="linkSearchIndex = 0"
+        />
+        <button
+          v-for="(node, index) in linkSearchMatches"
+          :key="node.id"
+          type="button"
+          class="mm-search__item"
+          :class="{ 'mm-search__item--active': index === linkSearchIndex }"
+          @click="linkToExistingNode(node.id)"
+        >
+          <span>{{ node.text }}</span>
+          <small>{{ node.typeLabel || 'Type' }}</small>
+        </button>
+        <button
+          v-if="linkSearchCanCreate"
+          type="button"
+          class="mm-search__item mm-search__create"
+          :class="{ 'mm-search__item--active': linkSearchIndex === linkSearchMatches.length }"
+          @click="createLinkedNodeFromSearch"
+        >
+          Créer « {{ linkSearchQuery.trim() }} »
+        </button>
+      </div>
 
       <aside class="mm-legend" :class="{ 'mm-legend--open': legendOpen }">
         <button type="button" class="mm-legend__toggle" @click="legendOpen = !legendOpen">
@@ -1101,8 +1371,8 @@ defineExpose({ flushSave, setMapTitle })
               <button
                 type="button"
                 class="vue-flow__controls-button vue-flow__controls-fitview"
-                title="Centrer"
-                @click="scheduleFitMapView"
+                title="Réorganiser"
+                @click="reorganize"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
                   <path
@@ -1111,6 +1381,18 @@ defineExpose({ flushSave, setMapTitle })
                 </svg>
               </button>
             </template>
+            <button
+              type="button"
+              class="vue-flow__controls-button"
+              title="Rechercher une bulle"
+              aria-label="Rechercher une bulle"
+              @click="bubbleSearchOpen ? closeBubbleSearch() : openBubbleSearch()"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2" />
+                <path d="M16 16.5 20.5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+              </svg>
+            </button>
           </Controls>
           <MiniMap
             position="top-right"
@@ -1222,7 +1504,7 @@ defineExpose({ flushSave, setMapTitle })
           />
         </label>
         <button type="button" @click="addNodeNear(menuNode); closeMenu()">Ajouter une bulle</button>
-        <button type="button" @click="connectFromId = menuNode.id; closeMenu()">Ajouter une liaison</button>
+        <button type="button" @click="openLinkSearch(menuNode.id)">Ajouter une liaison</button>
         <button v-if="canGroup" type="button" @click="groupSelection">Grouper</button>
         <button v-if="canUngroup || menuNode.groupId" type="button" @click="ungroupFromMenu">Dégrouper</button>
         <button type="button" class="mm-menu__danger" @click="deleteSelection(); closeMenu()">Supprimer</button>
@@ -1349,6 +1631,129 @@ defineExpose({ flushSave, setMapTitle })
   background: #ad81be;
   border-color: #ad81be;
   color: #fff;
+}
+
+.mm__btn--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.85rem;
+  height: 1.85rem;
+  padding: 0;
+}
+
+.mm__btn--icon svg {
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.mm__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  background: #fff4e8;
+  color: #8a3d12;
+  font-size: 0.8rem;
+}
+
+.mm__notice-link,
+.mm__notice-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mm__notice-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mm-search {
+  z-index: 8;
+  width: min(210px, calc(100% - 4rem));
+  max-height: 180px;
+  overflow: auto;
+  padding: 0.28rem;
+  border: 1px solid rgba(173, 129, 190, 0.28);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.42);
+  box-shadow: none;
+  opacity: 0.55;
+}
+
+.mm-search:hover,
+.mm-search:focus-within {
+  opacity: 0.92;
+}
+
+.mm-search--side {
+  position: absolute;
+  left: 46px;
+  bottom: 12px;
+}
+
+.mm-search--link {
+  position: absolute;
+  width: min(190px, calc(100% - 1rem));
+}
+
+.mm-search__empty {
+  margin: 0.15rem 0.3rem 0.25rem;
+  font-size: 0.72rem;
+  color: #6b5b7a;
+}
+
+.mm-search input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.2rem;
+  border: 1px solid rgba(173, 129, 190, 0.28);
+  border-radius: 8px;
+  padding: 0.22rem 0.4rem;
+  background: rgba(255, 255, 255, 0.55);
+  color: inherit;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.mm-search__item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 0.22rem 0.35rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mm-search__item small {
+  color: #8a7399;
+  font-size: 0.7rem;
+}
+
+.mm-search__item:hover,
+.mm-search__item--active {
+  background: #f3eaf8;
+}
+
+.mm-search__create {
+  font-weight: 650;
 }
 
 .mm__btn--danger {
@@ -1612,6 +2017,34 @@ defineExpose({ flushSave, setMapTitle })
   .mm__btn--primary {
     background: #ad81be;
     color: #fff;
+  }
+
+  .mm__notice {
+    background: #3a2a22;
+    color: #ffd7a8;
+  }
+
+  .mm-search {
+    background: rgba(42, 34, 56, 0.42);
+    border-color: rgba(213, 181, 234, 0.22);
+    color: #f3eaf8;
+  }
+
+  .mm-search input {
+    background: rgba(34, 26, 46, 0.55);
+    border-color: rgba(213, 181, 234, 0.28);
+    color: #f3eaf8;
+  }
+
+  .mm-search__title,
+  .mm-search__empty,
+  .mm-search__item small {
+    color: #c5b4d4;
+  }
+
+  .mm-search__item:hover,
+  .mm-search__item--active {
+    background: #3a2d4c;
   }
 
   .mm-menu button:hover,
