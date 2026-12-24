@@ -21,6 +21,7 @@ import { isRichNoteEmpty, sanitizeRichNoteHtml } from '../../utils/common/saniti
 import { bookToEditForm } from '../../utils/lecture/readingBookForm.js'
 import { updateReadingBook } from '../../services/lecture/readingBooks.js'
 import { READING_COLLECTION_TERMINE } from '../../services/lecture/readingCollections.js'
+import { offerBookstagramReviewIfFinished } from '../../utils/creation/bookstagramFinish.js'
 
 const props = defineProps({
   habit: {
@@ -345,6 +346,7 @@ async function syncBookFicheAfterSession(book, endPage, { updateBookPages = null
     const updated = await updateReadingBook(supabase, props.userId, book.id, form)
     replaceLocalBook(updated)
     emit('books-updated')
+    offerBookstagramReviewIfFinished(book, updated)
     return updated
   } catch (err) {
     console.error(err)

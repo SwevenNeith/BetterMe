@@ -21,6 +21,7 @@ import { getOpenLibraryWork } from '../services/bibliotheque/openLibrary.js'
 import OpenLibraryLinkSearchModal from '../components/bibliotheque/OpenLibraryLinkSearchModal.vue'
 import { supabase } from '../lib/supabase.js'
 import { resolveSessionUser } from '../utils/auth/sessionUser.js'
+import { offerBookstagramReviewIfFinished } from '../utils/creation/bookstagramFinish.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -403,6 +404,7 @@ async function commitEdit() {
 
   isSaving.value = true
   errorMessage.value = ''
+  const previousBook = book.value
   try {
     book.value = await updateReadingBook(supabase, userId.value, book.value.id, payload)
     if (field === 'collection') await loadCollections()
@@ -410,6 +412,7 @@ async function commitEdit() {
       pendingRereadUndo.value = null
       clearRereadUndo(book.value.id)
     }
+    offerBookstagramReviewIfFinished(previousBook, book.value)
     resetInlineEdit()
   } catch (err) {
     console.error(err)
@@ -681,8 +684,15 @@ async function onUpdateRereading({ rereadingId, field, value }) {
   try {
     const payload =
       field === 'dateStart' ? { dateStart: value } : field === 'dateEnd' ? { dateEnd: value } : {}
+    const previous = rereadings.value.find((item) => item.id === rereadingId)
     const updated = await updateReadingRereading(supabase, userId.value, rereadingId, payload)
     rereadings.value = rereadings.value.map((item) => (item.id === updated.id ? updated : item))
+    if (field === 'dateEnd' && !String(previous?.date_end ?? '').trim() && String(updated.date_end ?? '').trim()) {
+      offerBookstagramReviewIfFinished(
+        { ...book.value, date_end: null, collection: book.value?.collection || 'En cours' },
+        { ...book.value, date_end: updated.date_end, collection: 'Terminé' },
+      )
+    }
   } catch (err) {
     console.error(err)
     errorMessage.value = err.message || 'Erreur lors de la modification de la relecture.'

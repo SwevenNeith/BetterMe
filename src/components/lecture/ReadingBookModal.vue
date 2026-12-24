@@ -6,6 +6,7 @@ import { bookToEditForm, getBookGenre, formatExtraTagsInput } from '../../utils/
 import { deleteReadingBook, hasCustomReadingCover, splitReadingCoverFields, updateReadingBook } from '../../services/lecture/readingBooks.js'
 import { deleteSpoilChapter, listSpoilChapters, updateSpoilChapter } from '../../services/lecture/readingSpoilChapters.js'
 import { supabase } from '../../lib/supabase.js'
+import { offerBookstagramReviewIfFinished } from '../../utils/creation/bookstagramFinish.js'
 
 const props = defineProps({
   book: {
@@ -241,6 +242,7 @@ async function commitEdit() {
     const updated = await updateReadingBook(supabase, props.userId, props.book.id, payload)
     emit('updated', updated)
     if (field === 'collection') emit('collections-changed')
+    offerBookstagramReviewIfFinished(props.book, updated)
     resetInlineEdit()
   } catch (err) {
     console.error(err)

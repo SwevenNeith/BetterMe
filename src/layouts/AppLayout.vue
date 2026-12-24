@@ -6,6 +6,7 @@ import NotificationPrompt from '../components/common/NotificationPrompt.vue'
 import VisibilityOnboardingModal from '../components/common/VisibilityOnboardingModal.vue'
 import TodoSnoozePromptModal from '../components/todo/TodoSnoozePromptModal.vue'
 import BatteryPlanReviewModal from '../components/battery/BatteryPlanReviewModal.vue'
+import BookstagramFinishHost from '../components/creation/BookstagramFinishHost.vue'
 import { supabase } from '../lib/supabase.js'
 import {
   prepareBatteryPlanReview,
@@ -298,6 +299,7 @@ onUnmounted(() => {
       @confirm="onMorningSnoozeConfirm"
       @skip="onMorningSnoozeSkip"
     />
+    <BookstagramFinishHost />
     <BatteryPlanReviewModal
       :open="planReviewOpen"
       :day-iso="planReviewDayIso"

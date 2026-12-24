@@ -28,6 +28,8 @@ const CoursesView = () => import('../views/CoursesView.vue')
 const FinancesView = () => import('../views/FinancesView.vue')
 const CreationView = () => import('../views/CreationView.vue')
 const PointsDeCroixView = () => import('../views/PointsDeCroixView.vue')
+const BookstagramView = () => import('../views/BookstagramView.vue')
+const BookstagramTemplateView = () => import('../views/BookstagramTemplateView.vue')
 const ReadingSpoilChapterView = () => import('../views/ReadingSpoilChapterView.vue')
 const ReadingSpoilBookView = () => import('../views/ReadingSpoilBookView.vue')
 const ReadingBookDetailView = () => import('../views/ReadingBookDetailView.vue')
@@ -178,6 +180,16 @@ function createAppChildRoutes(namePrefix = '') {
       path: 'points-de-croix',
       name: n('points-de-croix'),
       component: PointsDeCroixView,
+    },
+    {
+      path: 'bookstagram',
+      name: n('bookstagram'),
+      component: BookstagramView,
+    },
+    {
+      path: 'bookstagram/template',
+      name: n('bookstagram-template'),
+      component: BookstagramTemplateView,
     },
     {
       path: 'finances',

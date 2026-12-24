@@ -1,0 +1,779 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { APP_PAGE_IDS } from '../constants/common/appPages.js'
+import { usePageDisplayLabel } from '../composables/usePageDisplayLabel.js'
+import AppConfirmDialog from '../components/common/AppConfirmDialog.vue'
+import BookstagramPreview from '../components/creation/BookstagramPreview.vue'
+import BookstagramStars from '../components/creation/BookstagramStars.vue'
+import { supabase } from '../lib/supabase.js'
+import {
+  deleteBookstagramReview,
+  downloadBookstagramReview,
+  getBookstagramTemplate,
+  listBookstagramReviews,
+  markBookstagramReviewPosted,
+  saveBookstagramReview,
+} from '../services/creation/bookstagram.js'
+import { getReadingBookWithCover, listReadingBooksWithCovers, updateReadingBook } from '../services/lecture/readingBooks.js'
+import { bookToEditForm } from '../utils/lecture/readingBookForm.js'
+import { resolveSessionUser } from '../utils/auth/sessionUser.js'
+import {
+  normalizeBookstagramRating,
+  sortBookstagramReviews,
+  validateBookstagramWords,
+} from '../utils/creation/bookstagramReview.js'
+
+const router = useRouter()
+usePageDisplayLabel(APP_PAGE_IDS.CREATION, 'Bookstagram', { setDocumentTitle: true })
+
+const userId = ref(null)
+const loading = ref(true)
+const error = ref('')
+const template = ref({ backgroundStoragePath: null, backgroundUrl: null })
+const reviews = ref([])
+const books = ref([])
+
+const generateOpen = ref(false)
+const generateSaving = ref(false)
+const generateError = ref('')
+const generateStep = ref('book')
+const selectedBook = ref(null)
+const bookQuery = ref('')
+const generateForm = reactive({
+  bookId: '',
+  words: ['', '', ''],
+  rating: null,
+  dateEnd: '',
+})
+const generateCoverUrl = ref('')
+
+const viewer = ref(null)
+const editor = ref(null)
+const editorSaving = ref(false)
+const editorError = ref('')
+const editorForm = reactive({
+  words: ['', '', ''],
+  rating: null,
+  dateEnd: '',
+})
+const editorCoverUrl = ref('')
+const editorBackgroundUrl = ref('')
+const pendingDelete = ref(null)
+const deleting = ref(false)
+
+function normalizeBookSearch(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .trim()
+}
+
+const bookSearchQuery = computed(() => normalizeBookSearch(bookQuery.value))
+
+const filteredBooks = computed(() => {
+  const query = bookSearchQuery.value
+  if (!query) return []
+  const parts = query.split(/\s+/).filter(Boolean)
+  return books.value
+    .filter((book) => {
+      const haystack = normalizeBookSearch(`${book.title ?? ''} ${book.author ?? ''}`)
+      return parts.every((part) => haystack.includes(part))
+    })
+    .slice(0, 12)
+})
+
+const modalInset = ref(0)
+
+function syncModalInset() {
+  const content = document.querySelector('.app-content')
+  modalInset.value = content ? Math.max(0, Math.round(content.getBoundingClientRect().left)) : 0
+}
+
+const missingRating = computed(() => normalizeBookstagramRating(selectedBook.value?.rating) == null)
+const missingDate = computed(() => !String(selectedBook.value?.date_end ?? '').trim())
+const needsDetails = computed(() => missingRating.value || missingDate.value)
+
+async function refresh() {
+  if (!userId.value) return
+  loading.value = true
+  error.value = ''
+  try {
+    const [nextTemplate, nextReviews, nextBooks] = await Promise.all([
+      getBookstagramTemplate(supabase, userId.value),
+      listBookstagramReviews(supabase, userId.value),
+      listReadingBooksWithCovers(supabase, userId.value),
+    ])
+    template.value = nextTemplate
+    reviews.value = nextReviews
+    books.value = nextBooks
+  } catch (err) {
+    error.value = err?.message || 'Impossible de charger Bookstagram.'
+  } finally {
+    loading.value = false
+  }
+}
+
+function openGenerate() {
+  syncModalInset()
+  generateForm.bookId = ''
+  generateForm.words = ['', '', '']
+  generateForm.rating = null
+  generateForm.dateEnd = ''
+  generateCoverUrl.value = ''
+  generateError.value = ''
+  generateStep.value = 'book'
+  selectedBook.value = null
+  bookQuery.value = ''
+  generateOpen.value = true
+}
+
+async function chooseBook(book) {
+  selectedBook.value = book
+  generateForm.bookId = book.id
+  generateForm.rating = normalizeBookstagramRating(book.rating)
+  generateForm.dateEnd = String(book.date_end ?? '').slice(0, 10)
+  generateCoverUrl.value = book.coverUrl || ''
+  generateError.value = ''
+  const existing = reviews.value.find((review) => review.book_id === book.id)
+  generateForm.words = existing ? [...existing.words] : ['', '', '']
+  generateStep.value = 'words'
+  try {
+    const fresh = await getReadingBookWithCover(supabase, userId.value, book.id)
+    if (fresh) {
+      selectedBook.value = fresh
+      generateForm.rating = normalizeBookstagramRating(fresh.rating)
+      generateForm.dateEnd = String(fresh.date_end ?? '').slice(0, 10)
+      if (fresh.coverUrl) generateCoverUrl.value = fresh.coverUrl
+    }
+  } catch {
+    /* l’aperçu garde la couverture déjà chargée */
+  }
+}
+
+function continueFromWords() {
+  const wordError = validateBookstagramWords(generateForm.words)
+  if (wordError) {
+    generateError.value = wordError
+    return
+  }
+  generateError.value = ''
+  if (needsDetails.value) {
+    generateStep.value = 'details'
+    return
+  }
+  void submitGenerate()
+}
+
+async function submitGenerate() {
+  const wordError = validateBookstagramWords(generateForm.words)
+  if (!generateForm.bookId) {
+    generateError.value = 'Choisis un livre.'
+    generateStep.value = 'book'
+    return
+  }
+  if (wordError) {
+    generateError.value = wordError
+    generateStep.value = 'words'
+    return
+  }
+  const rating = normalizeBookstagramRating(generateForm.rating)
+  if (rating == null) {
+    generateError.value = 'Indique une note.'
+    generateStep.value = 'details'
+    return
+  }
+  const dateEnd = String(generateForm.dateEnd || '').slice(0, 10)
+  if (!dateEnd) {
+    generateError.value = 'Indique la date de fin.'
+    generateStep.value = 'details'
+    return
+  }
+  generateSaving.value = true
+  generateError.value = ''
+  try {
+    const book = selectedBook.value || books.value.find((item) => item.id === generateForm.bookId)
+    if (book) {
+      const payload = bookToEditForm(book)
+      payload.rating = rating
+      payload.dateEnd = dateEnd
+      await updateReadingBook(supabase, userId.value, book.id, payload)
+    }
+    await saveBookstagramReview(supabase, userId.value, {
+      bookId: generateForm.bookId,
+      words: generateForm.words,
+      rating,
+      dateEnd,
+    })
+    generateOpen.value = false
+    await refresh()
+  } catch (err) {
+    generateError.value = err?.message || 'Impossible de générer la revue.'
+  } finally {
+    generateSaving.value = false
+  }
+}
+
+function openViewer(review) {
+  syncModalInset()
+  viewer.value = review
+}
+
+async function openEditor(review) {
+  syncModalInset()
+  editor.value = review
+  editorForm.words = [...review.words]
+  editorForm.rating = Number(review.rating)
+  editorForm.dateEnd = String(review.date_end ?? '').slice(0, 10)
+  editorError.value = ''
+  editorCoverUrl.value = ''
+  editorBackgroundUrl.value = template.value.backgroundUrl || ''
+  if (review.book_id) {
+    try {
+      const book = await getReadingBookWithCover(supabase, userId.value, review.book_id)
+      editorCoverUrl.value = book?.coverUrl || ''
+    } catch {
+      editorCoverUrl.value = ''
+    }
+  }
+  if (review.background_storage_path) {
+    const { data } = await supabase.storage
+      .from('bookstagram')
+      .createSignedUrl(review.background_storage_path, 3600)
+    if (data?.signedUrl) editorBackgroundUrl.value = data.signedUrl
+  } else {
+    editorBackgroundUrl.value = ''
+  }
+}
+
+async function submitEditor() {
+  if (!editor.value) return
+  const wordError = validateBookstagramWords(editorForm.words)
+  if (wordError) {
+    editorError.value = wordError
+    return
+  }
+  const rating = normalizeBookstagramRating(editorForm.rating)
+  if (rating == null) {
+    editorError.value = 'Indique une note.'
+    return
+  }
+  editorSaving.value = true
+  editorError.value = ''
+  try {
+    if (editor.value.book_id) {
+      const book = books.value.find((item) => item.id === editor.value.book_id)
+      if (book) {
+        const payload = bookToEditForm(book)
+        payload.rating = rating
+        payload.dateEnd = editorForm.dateEnd
+        await updateReadingBook(supabase, userId.value, book.id, payload)
+      }
+    }
+    await saveBookstagramReview(supabase, userId.value, {
+      reviewId: editor.value.id,
+      bookId: editor.value.book_id,
+      words: editorForm.words,
+      rating,
+      dateEnd: editorForm.dateEnd,
+      backgroundStoragePath: editor.value.background_storage_path,
+    })
+    editor.value = null
+    await refresh()
+  } catch (err) {
+    editorError.value = err?.message || 'Impossible de modifier la revue.'
+  } finally {
+    editorSaving.value = false
+  }
+}
+
+function reviewTitle(review) {
+  return books.value.find((book) => book.id === review?.book_id)?.title || 'Livre'
+}
+
+async function downloadReview(review) {
+  try {
+    await downloadBookstagramReview(review, reviewTitle(review))
+  } catch (err) {
+    error.value = err?.message || 'Téléchargement impossible.'
+  }
+}
+
+async function markPosted(review) {
+  try {
+    const updated = await markBookstagramReviewPosted(supabase, userId.value, review.id)
+    reviews.value = sortBookstagramReviews(
+      reviews.value.map((item) => (item.id === updated.id ? updated : item)),
+    )
+    if (viewer.value?.id === updated.id) viewer.value = updated
+  } catch (err) {
+    error.value = err?.message || 'Impossible de marquer la revue comme postée.'
+  }
+}
+
+function askDelete(review) {
+  pendingDelete.value = review
+}
+
+async function confirmDelete() {
+  const review = pendingDelete.value
+  if (!review || deleting.value) return
+  deleting.value = true
+  error.value = ''
+  try {
+    await deleteBookstagramReview(supabase, userId.value, review.id)
+    reviews.value = reviews.value.filter((item) => item.id !== review.id)
+    if (viewer.value?.id === review.id) viewer.value = null
+    if (editor.value?.id === review.id) editor.value = null
+    pendingDelete.value = null
+  } catch (err) {
+    error.value = err?.message || 'Impossible de supprimer la revue.'
+  } finally {
+    deleting.value = false
+  }
+}
+
+onMounted(async () => {
+  const user = await resolveSessionUser()
+  userId.value = user?.id || null
+  if (!userId.value) {
+    loading.value = false
+    return
+  }
+  await refresh()
+})
+</script>
+
+<template>
+  <div class="bs-page">
+    <header class="bs-header">
+      <button type="button" class="bs-back" @click="router.push({ name: 'creation' })">← Création</button>
+      <h1>Bookstagram</h1>
+      <p>Revues au format post Instagram, à partir de ta bibliothèque.</p>
+      <div class="bs-actions">
+        <button type="button" class="bs-btn" @click="router.push({ name: 'bookstagram-template' })">
+          Modifier la template
+        </button>
+        <button type="button" class="bs-btn bs-btn--primary" @click="openGenerate">Générer une revue</button>
+      </div>
+    </header>
+
+    <p v-if="!userId" class="bs-hint">Connecte-toi pour retrouver tes revues.</p>
+    <p v-else-if="loading" class="bs-hint">Chargement…</p>
+    <p v-else-if="error" class="bs-error" role="alert">{{ error }}</p>
+    <p v-else-if="!reviews.length" class="bs-hint">Aucune revue pour l’instant.</p>
+
+    <section v-else class="bs-mosaic" aria-label="Revues enregistrées">
+      <article v-for="review in reviews" :key="review.id" class="bs-tile">
+        <button type="button" class="bs-tile__image" @click="openViewer(review)">
+          <img :src="review.imageUrl" :alt="review.words.join(' · ')" />
+        </button>
+        <div class="bs-tile__bar">
+          <span v-if="review.posted_at" class="bs-tile__posted">Postée</span>
+          <div class="bs-tile__icons">
+            <button type="button" class="bs-icon" title="Modifier" aria-label="Modifier la revue" @click="openEditor(review)">
+              ✎
+            </button>
+            <button type="button" class="bs-icon" title="Télécharger" aria-label="Télécharger la revue" @click="downloadReview(review)">
+              ↓
+            </button>
+            <button type="button" class="bs-icon" title="Supprimer" aria-label="Supprimer la revue" @click="askDelete(review)">
+              ×
+            </button>
+            <button
+              v-if="!review.posted_at"
+              type="button"
+              class="bs-icon"
+              title="Marquer comme postée"
+              aria-label="Marquer comme postée"
+              @click="markPosted(review)"
+            >
+              ✓
+            </button>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <Teleport to="body">
+    <div
+      v-if="generateOpen"
+      class="bs-modal"
+      :style="{ left: `${modalInset}px` }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Générer une revue"
+    >
+      <div class="bs-modal__overlay" @click="generateOpen = false" />
+      <form class="bs-modal__card" @submit.prevent="generateStep === 'words' ? continueFromWords() : generateStep === 'details' ? submitGenerate() : null">
+        <h2>Générer une revue</h2>
+
+        <template v-if="generateStep === 'book'">
+          <input v-model="bookQuery" type="search" placeholder="Chercher un livre" aria-label="Chercher un livre" />
+          <ul v-if="bookSearchQuery && filteredBooks.length" class="bs-books">
+            <li v-for="book in filteredBooks" :key="book.id">
+              <button type="button" @click="chooseBook(book)">
+                {{ book.title }}
+                <span v-if="book.author"> — {{ book.author }}</span>
+              </button>
+            </li>
+          </ul>
+          <p v-else-if="bookSearchQuery" class="bs-modal__empty">Aucun livre ne correspond.</p>
+        </template>
+
+        <template v-else-if="generateStep === 'words'">
+          <p class="bs-modal__book">{{ selectedBook?.title }}</p>
+          <div class="bs-words">
+            <input v-model="generateForm.words[0]" maxlength="40" placeholder="Mot 1" />
+            <input v-model="generateForm.words[1]" maxlength="40" placeholder="Mot 2" />
+            <input v-model="generateForm.words[2]" maxlength="40" placeholder="Mot 3" />
+          </div>
+        </template>
+
+        <template v-else>
+          <p class="bs-modal__book">{{ selectedBook?.title }}</p>
+          <label v-if="missingDate">
+            Date de fin
+            <input v-model="generateForm.dateEnd" type="date" />
+          </label>
+          <BookstagramStars v-if="missingRating" v-model="generateForm.rating" />
+        </template>
+
+        <p v-if="generateError" class="bs-error" role="alert">{{ generateError }}</p>
+        <div class="bs-modal__actions">
+          <button
+            v-if="generateStep !== 'book'"
+            type="button"
+            class="bs-btn"
+            @click="generateStep = generateStep === 'details' ? 'words' : 'book'"
+          >
+            Retour
+          </button>
+          <button type="button" class="bs-btn" @click="generateOpen = false">Annuler</button>
+          <button
+            v-if="generateStep === 'words'"
+            type="submit"
+            class="bs-btn bs-btn--primary"
+            :disabled="generateSaving"
+          >
+            {{ needsDetails ? 'Continuer' : generateSaving ? 'Génération…' : 'Générer' }}
+          </button>
+          <button
+            v-else-if="generateStep === 'details'"
+            type="submit"
+            class="bs-btn bs-btn--primary"
+            :disabled="generateSaving"
+          >
+            {{ generateSaving ? 'Génération…' : 'Générer' }}
+          </button>
+        </div>
+      </form>
+    </div>
+    </Teleport>
+
+    <Teleport to="body">
+    <div
+      v-if="viewer"
+      class="bs-modal"
+      :style="{ left: `${modalInset}px` }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Revue en grand"
+    >
+      <div class="bs-modal__overlay" @click="viewer = null" />
+      <div class="bs-modal__card bs-modal__card--viewer">
+        <img :src="viewer.imageUrl" :alt="viewer.words.join(' · ')" />
+        <div class="bs-modal__actions">
+          <button type="button" class="bs-btn" @click="downloadReview(viewer)">Télécharger le PNG</button>
+          <button v-if="!viewer.posted_at" type="button" class="bs-btn" @click="markPosted(viewer)">
+            Marquer comme postée
+          </button>
+          <button type="button" class="bs-btn" @click="viewer = null">Fermer</button>
+        </div>
+      </div>
+    </div>
+    </Teleport>
+
+    <Teleport to="body">
+    <div
+      v-if="editor"
+      class="bs-modal"
+      :style="{ left: `${modalInset}px` }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Modifier la revue"
+    >
+      <div class="bs-modal__overlay" @click="editor = null" />
+      <form class="bs-modal__card" @submit.prevent="submitEditor">
+        <h2>Modifier la revue</h2>
+        <div class="bs-words">
+          <input v-model="editorForm.words[0]" maxlength="40" />
+          <input v-model="editorForm.words[1]" maxlength="40" />
+          <input v-model="editorForm.words[2]" maxlength="40" />
+        </div>
+        <label>
+          Date de fin
+          <input v-model="editorForm.dateEnd" type="date" />
+        </label>
+        <BookstagramStars v-model="editorForm.rating" />
+        <BookstagramPreview
+          :background-url="editorBackgroundUrl"
+          :cover-url="editorCoverUrl"
+          :words="editorForm.words"
+          :rating="editorForm.rating"
+          :date-end="editorForm.dateEnd"
+        />
+        <p v-if="editorError" class="bs-error" role="alert">{{ editorError }}</p>
+        <div class="bs-modal__actions">
+          <button type="button" class="bs-btn" @click="editor = null">Annuler</button>
+          <button type="submit" class="bs-btn bs-btn--primary" :disabled="editorSaving">
+            {{ editorSaving ? 'Enregistrement…' : 'Enregistrer' }}
+          </button>
+        </div>
+      </form>
+    </div>
+    </Teleport>
+
+    <AppConfirmDialog
+      :open="Boolean(pendingDelete)"
+      title="Supprimer la revue"
+      message="Cette revue sera supprimée de la galerie."
+      confirm-label="Supprimer"
+      danger
+      @confirm="confirmDelete"
+      @cancel="pendingDelete = null"
+    />
+  </div>
+</template>
+
+<style scoped>
+.bs-page {
+  flex: 1;
+  width: 100%;
+  padding: 1.5rem 1.25rem 3rem;
+  box-sizing: border-box;
+}
+.bs-header {
+  text-align: center;
+  margin-bottom: 1.25rem;
+}
+.bs-back {
+  border: 0;
+  background: transparent;
+  color: #6c757d;
+  cursor: pointer;
+  font: inherit;
+}
+.bs-header h1 {
+  margin: 0.35rem 0 0;
+  color: #2c3e50;
+}
+.bs-header p,
+.bs-hint {
+  color: #6c757d;
+}
+.bs-actions,
+.bs-modal__actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.9rem;
+}
+.bs-btn {
+  border: 1px solid rgba(173, 129, 190, 0.5);
+  background: #fff;
+  color: #5a3480;
+  border-radius: 999px;
+  padding: 0.5rem 0.95rem;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.bs-btn--primary {
+  background: #ad81be;
+  border-color: #ad81be;
+  color: #fff;
+}
+.bs-modal__book {
+  margin: 0 0 0.7rem;
+  font-weight: 700;
+  color: #5a3480;
+}
+.bs-modal__empty {
+  margin: 0.65rem 0 0;
+  color: #6c757d;
+  font-size: 0.9rem;
+}
+.bs-error {
+  color: #9b2c2c;
+}
+.bs-mosaic {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
+  gap: 0.85rem;
+}
+.bs-tile {
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(213, 181, 234, 0.35);
+}
+.bs-tile__image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #fff;
+  cursor: pointer;
+}
+.bs-tile__image img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.bs-tile__bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem 0.45rem 0.5rem;
+}
+.bs-tile__icons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+}
+.bs-tile__posted {
+  font-size: 0.75rem;
+  color: #5a3480;
+  font-weight: 700;
+}
+.bs-icon {
+  width: 1.8rem;
+  height: 1.8rem;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(173, 129, 190, 0.16);
+  cursor: pointer;
+}
+.bs-modal {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  box-sizing: border-box;
+}
+.bs-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(28, 22, 40, 0.45);
+}
+.bs-modal__card {
+  position: relative;
+  width: min(100%, 28rem);
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  padding: 1rem;
+  border-radius: 16px;
+  background: #fff;
+}
+.bs-modal__card--wide,
+.bs-modal__card--viewer {
+  width: min(100%, 34rem);
+}
+.bs-modal__card--viewer img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+.bs-modal__card h2 {
+  margin: 0 0 0.5rem;
+}
+.bs-modal__card input[type='search'],
+.bs-modal__card input[type='date'],
+.bs-words input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.35rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid rgba(173, 129, 190, 0.4);
+  border-radius: 10px;
+  font: inherit;
+}
+.bs-words {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.7rem 0;
+}
+.bs-books {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-height: 10rem;
+  overflow: auto;
+}
+.bs-books button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 0.4rem 0.5rem;
+  cursor: pointer;
+  font: inherit;
+}
+.bs-books button:hover,
+.bs-books button:focus-visible {
+  background: rgba(173, 129, 190, 0.18);
+  color: #5a3480;
+}
+.bs-books button.is-selected {
+  color: #5a3480;
+  font-weight: 700;
+}
+.bs-file {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.8rem;
+}
+@media (prefers-color-scheme: dark) {
+  .bs-header h1 {
+    color: #f0e8f8;
+  }
+  .bs-btn {
+    color: #f0e8f8;
+  }
+  .bs-btn--primary {
+    color: #fff;
+  }
+  .bs-header p,
+  .bs-hint,
+  .bs-back {
+    color: #adb5bd;
+  }
+  .bs-btn,
+  .bs-tile,
+  .bs-modal__card {
+    background: #241c30;
+  }
+  .bs-modal__card input {
+    background: #1a1724;
+    color: #f0e8f8;
+  }
+  .bs-books button:hover,
+  .bs-books button:focus-visible {
+    background: rgba(173, 129, 190, 0.28);
+    color: #f0e8f8;
+  }
+}
+</style>

@@ -92,6 +92,13 @@ export const WORKSPACE_PAGE_OPTIONS = [
     icon: 'creation',
   },
   {
+    id: 'bookstagram',
+    path: '/bookstagram',
+    defaultLabel: 'Bookstagram',
+    visibilityId: APP_PAGE_IDS.CREATION,
+    icon: 'creation',
+  },
+  {
     id: APP_PAGE_IDS.FINANCES,
     path: '/finances',
     defaultLabel: 'Finances',

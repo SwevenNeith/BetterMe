@@ -4,6 +4,7 @@
  * Pas de sidebar : chaque panneau est une app « pleine ».
  */
 import { RouterView } from 'vue-router'
+import BookstagramFinishHost from '../components/creation/BookstagramFinishHost.vue'
 </script>
 
 <template>
@@ -13,6 +14,7 @@ import { RouterView } from 'vue-router'
         <component :is="Component" />
       </KeepAlive>
     </RouterView>
+    <BookstagramFinishHost />
   </div>
 </template>
 

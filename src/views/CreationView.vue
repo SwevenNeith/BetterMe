@@ -15,6 +15,13 @@ const hobbies = [
     path: '/points-de-croix',
     emoji: '🧵',
   },
+  {
+    id: 'bookstagram',
+    name: 'Bookstagram',
+    description: 'Revues de lecture au format post Instagram, en mosaïque.',
+    path: '/bookstagram',
+    emoji: '📚',
+  },
 ]
 </script>
 

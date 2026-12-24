@@ -202,7 +202,9 @@ const isActive = (path) => {
       route.path === path ||
       route.path.startsWith('/creation/') ||
       route.path === '/points-de-croix' ||
-      route.path.startsWith('/points-de-croix/')
+      route.path.startsWith('/points-de-croix/') ||
+      route.path === '/bookstagram' ||
+      route.path.startsWith('/bookstagram/')
     )
   }
   if (path === '/finances') return route.path === path || route.path.startsWith('/finances/')
