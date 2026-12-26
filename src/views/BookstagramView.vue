@@ -15,6 +15,14 @@ import {
   markBookstagramReviewPosted,
   saveBookstagramReview,
 } from '../services/creation/bookstagram.js'
+import {
+  deleteBookstagramStory,
+  downloadBookstagramStory,
+  listBookstagramStories,
+  listEligibleStoryMonths,
+  markBookstagramStoryPosted,
+  saveBookstagramStory,
+} from '../services/creation/bookstagramStories.js'
 import { getReadingBookWithCover, listReadingBooksWithCovers, updateReadingBook } from '../services/lecture/readingBooks.js'
 import { bookToEditForm } from '../utils/lecture/readingBookForm.js'
 import { resolveSessionUser } from '../utils/auth/sessionUser.js'
@@ -23,6 +31,7 @@ import {
   sortBookstagramReviews,
   validateBookstagramWords,
 } from '../utils/creation/bookstagramReview.js'
+import { sortBookstagramStories, STORY_MONTHS_EN, STORY_MONTHS_FR } from '../utils/creation/bookstagramStory.js'
 
 const router = useRouter()
 usePageDisplayLabel(APP_PAGE_IDS.CREATION, 'Bookstagram', { setDocumentTitle: true })
@@ -32,7 +41,19 @@ const loading = ref(true)
 const error = ref('')
 const template = ref({ backgroundStoragePath: null, backgroundUrl: null })
 const reviews = ref([])
+const stories = ref([])
 const books = ref([])
+const storyOpen = ref(false)
+const storySaving = ref(false)
+const storyError = ref('')
+const storyMonths = ref([])
+const storyMonthKey = ref('')
+const storyCalendarYear = ref(new Date().getFullYear())
+const storyBooks = ref([])
+const storyViewer = ref(null)
+const storySlide = ref(0)
+const storyEditor = ref(null)
+const pendingDeleteStory = ref(null)
 
 const generateOpen = ref(false)
 const generateSaving = ref(false)
@@ -99,15 +120,21 @@ async function refresh() {
   if (!userId.value) return
   loading.value = true
   error.value = ''
+  storyError.value = ''
   try {
-    const [nextTemplate, nextReviews, nextBooks] = await Promise.all([
+    const [nextTemplate, nextReviews, nextBooks, nextStories] = await Promise.all([
       getBookstagramTemplate(supabase, userId.value),
       listBookstagramReviews(supabase, userId.value),
       listReadingBooksWithCovers(supabase, userId.value),
+      listBookstagramStories(supabase, userId.value).catch((err) => {
+        storyError.value = err?.message || 'Impossible de charger les stories.'
+        return []
+      }),
     ])
     template.value = nextTemplate
     reviews.value = nextReviews
     books.value = nextBooks
+    stories.value = nextStories
   } catch (err) {
     error.value = err?.message || 'Impossible de charger Bookstagram.'
   } finally {
@@ -312,6 +339,152 @@ async function markPosted(review) {
   }
 }
 
+function storyMonthLabel(year, month) {
+  const name = STORY_MONTHS_EN[month - 1] || ''
+  return `${name} ${year}`.trim()
+}
+
+async function openStoryGenerate() {
+  if (!userId.value) {
+    error.value = 'Connecte-toi pour générer la story du mois.'
+    return
+  }
+  syncModalInset()
+  storyOpen.value = true
+  storyError.value = ''
+  storyMonthKey.value = ''
+  storyCalendarYear.value = new Date().getFullYear()
+  storyBooks.value = []
+  try {
+    storyMonths.value = await listEligibleStoryMonths(supabase, userId.value)
+    const latest = storyMonths.value[0]
+    if (latest) storyCalendarYear.value = latest.year
+    if (!storyMonths.value.length) storyError.value = 'Aucun mois avec des pages, des livres lus ou des livres terminés.'
+  } catch (err) {
+    storyError.value = err?.message || 'Impossible de lire l’historique de lecture.'
+  }
+}
+
+const storyMonthCells = computed(() =>
+  STORY_MONTHS_FR.map((name, index) => {
+    const month = index + 1
+    const key = `${storyCalendarYear.value}-${month}`
+    const eligible = storyMonths.value.find((item) => item.year === storyCalendarYear.value && item.month === month)
+    return {
+      month,
+      key,
+      label: `${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+      eligible: Boolean(eligible),
+      pagesTotal: eligible?.pagesTotal ?? 0,
+      selected: storyMonthKey.value === key,
+    }
+  }),
+)
+
+function shiftStoryYear(delta) {
+  storyCalendarYear.value += delta
+}
+
+function chooseStoryMonth(cell) {
+  if (!cell?.eligible) return
+  storyMonthKey.value = cell.key
+  const selected = storyMonths.value.find((item) => `${item.year}-${item.month}` === cell.key)
+  storyBooks.value = (selected?.books ?? []).map((book) => ({ ...book, audiobook: false }))
+  storyError.value = ''
+}
+
+async function submitStory() {
+  const selected = storyMonths.value.find((item) => `${item.year}-${item.month}` === storyMonthKey.value)
+  if (!selected) {
+    storyError.value = 'Choisis un mois.'
+    return
+  }
+  storySaving.value = true
+  storyError.value = ''
+  try {
+    await saveBookstagramStory(supabase, userId.value, {
+      year: selected.year,
+      month: selected.month,
+      books: storyBooks.value,
+    })
+    storyOpen.value = false
+    await refresh()
+  } catch (err) {
+    storyError.value = err?.message || 'Impossible de générer la story.'
+  } finally {
+    storySaving.value = false
+  }
+}
+
+function openStoryViewer(story) {
+  syncModalInset()
+  storyViewer.value = story
+  storySlide.value = 0
+}
+
+function openStoryEditor(story) {
+  syncModalInset()
+  storyEditor.value = {
+    ...story,
+    books: (story.books ?? []).map((book) => ({ ...book })),
+  }
+}
+
+async function submitStoryEditor() {
+  if (!storyEditor.value) return
+  storySaving.value = true
+  storyError.value = ''
+  try {
+    await saveBookstagramStory(supabase, userId.value, {
+      year: storyEditor.value.year,
+      month: storyEditor.value.month,
+      books: storyEditor.value.books,
+    })
+    storyEditor.value = null
+    await refresh()
+  } catch (err) {
+    storyError.value = err?.message || 'Impossible de modifier la story.'
+  } finally {
+    storySaving.value = false
+  }
+}
+
+async function downloadStory(story) {
+  try {
+    await downloadBookstagramStory(story)
+  } catch (err) {
+    error.value = err?.message || 'Téléchargement impossible.'
+  }
+}
+
+async function markStoryPosted(story) {
+  try {
+    const updated = await markBookstagramStoryPosted(supabase, userId.value, story.id)
+    stories.value = sortBookstagramStories(
+      stories.value.map((item) => (item.id === updated.id ? updated : item)),
+    )
+  } catch (err) {
+    error.value = err?.message || 'Impossible de marquer la story comme postée.'
+  }
+}
+
+async function confirmDeleteStory() {
+  const story = pendingDeleteStory.value
+  if (!story || deleting.value) return
+  deleting.value = true
+  try {
+    await deleteBookstagramStory(supabase, userId.value, story.id)
+    stories.value = stories.value.filter((item) => item.id !== story.id)
+    if (storyViewer.value?.id === story.id) storyViewer.value = null
+    if (storyEditor.value?.id === story.id) storyEditor.value = null
+    pendingDeleteStory.value = null
+  } catch (err) {
+    error.value = err?.message || 'Impossible de supprimer la story.'
+  } finally {
+    deleting.value = false
+  }
+}
+
 function askDelete(review) {
   pendingDelete.value = review
 }
@@ -350,21 +523,53 @@ onMounted(async () => {
     <header class="bs-header">
       <button type="button" class="bs-back" @click="router.push({ name: 'creation' })">← Création</button>
       <h1>Bookstagram</h1>
-      <p>Revues au format post Instagram, à partir de ta bibliothèque.</p>
+      <p>Revues et stories Instagram, à partir de ta bibliothèque et du tracker Lecture.</p>
       <div class="bs-actions">
         <button type="button" class="bs-btn" @click="router.push({ name: 'bookstagram-template' })">
           Modifier la template
         </button>
         <button type="button" class="bs-btn bs-btn--primary" @click="openGenerate">Générer une revue</button>
+        <button type="button" class="bs-btn bs-btn--primary" @click="openStoryGenerate">Générer la story du mois</button>
       </div>
     </header>
 
     <p v-if="!userId" class="bs-hint">Connecte-toi pour retrouver tes revues.</p>
     <p v-else-if="loading" class="bs-hint">Chargement…</p>
     <p v-else-if="error" class="bs-error" role="alert">{{ error }}</p>
-    <p v-else-if="!reviews.length" class="bs-hint">Aucune revue pour l’instant.</p>
+    <p v-else-if="storyError" class="bs-error" role="alert">{{ storyError }}</p>
+    <section v-if="userId && !loading && stories.length" class="bs-mosaic" aria-label="Stories enregistrées">
+      <article v-for="story in stories" :key="story.id" class="bs-tile bs-tile--story">
+        <button type="button" class="bs-tile__image" @click="openStoryViewer(story)">
+          <img :src="story.imageUrl" :alt="storyMonthLabel(story.year, story.month)" />
+        </button>
+        <div class="bs-tile__bar">
+          <span class="bs-tile__posted">{{ storyMonthLabel(story.year, story.month) }}</span>
+          <span v-if="story.posted_at" class="bs-tile__posted">Postée</span>
+          <div class="bs-tile__icons">
+            <button type="button" class="bs-icon" title="Modifier" aria-label="Modifier la story" @click="openStoryEditor(story)">✎</button>
+            <button type="button" class="bs-icon" title="Télécharger" aria-label="Télécharger la story" @click="downloadStory(story)">↓</button>
+            <button type="button" class="bs-icon" title="Supprimer" aria-label="Supprimer la story" @click="pendingDeleteStory = story">×</button>
+            <button
+              v-if="!story.posted_at"
+              type="button"
+              class="bs-icon"
+              title="Marquer comme postée"
+              aria-label="Marquer la story comme postée"
+              @click="markStoryPosted(story)"
+            >
+              ✓
+            </button>
+          </div>
+        </div>
+      </article>
+    </section>
 
-    <section v-else class="bs-mosaic" aria-label="Revues enregistrées">
+    <p v-if="userId && !loading && !error && !reviews.length && !stories.length" class="bs-hint">
+      Aucune revue ni story pour l’instant.
+    </p>
+    <p v-else-if="userId && !loading && !error && !reviews.length" class="bs-hint">Aucune revue pour l’instant.</p>
+
+    <section v-if="userId && !loading && !error && reviews.length" class="bs-mosaic" aria-label="Revues enregistrées">
       <article v-for="review in reviews" :key="review.id" class="bs-tile">
         <button type="button" class="bs-tile__image" @click="openViewer(review)">
           <img :src="review.imageUrl" :alt="review.words.join(' · ')" />
@@ -535,6 +740,119 @@ onMounted(async () => {
     </div>
     </Teleport>
 
+    <Teleport to="body">
+      <div
+        v-if="storyOpen"
+        class="bs-modal"
+        :style="{ left: `${modalInset}px` }"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Générer la story du mois"
+      >
+        <div class="bs-modal__overlay" @click="storyOpen = false" />
+        <form class="bs-modal__card" @submit.prevent="submitStory">
+          <h2>Générer la story du mois</h2>
+          <div class="bs-story-calendar">
+            <div class="bs-story-calendar__nav">
+              <button type="button" class="bs-btn" @click="shiftStoryYear(-1)">←</button>
+              <strong>{{ storyCalendarYear }}</strong>
+              <button type="button" class="bs-btn" @click="shiftStoryYear(1)">→</button>
+            </div>
+            <div class="bs-story-calendar__grid">
+              <button
+                v-for="cell in storyMonthCells"
+                :key="cell.key"
+                type="button"
+                class="bs-story-calendar__month"
+                :class="{ 'is-selected': cell.selected, 'is-disabled': !cell.eligible }"
+                :disabled="!cell.eligible"
+                @click="chooseStoryMonth(cell)"
+              >
+                <span>{{ cell.label }}</span>
+                <small v-if="cell.eligible">{{ cell.pagesTotal }} pages</small>
+              </button>
+            </div>
+          </div>
+          <ul v-if="storyBooks.length" class="bs-story-books">
+            <li v-for="book in storyBooks" :key="book.bookId || book.title">
+              <span>{{ book.title }}</span>
+              <label>
+                <input v-model="book.audiobook" type="checkbox" />
+                Audiobook
+              </label>
+            </li>
+          </ul>
+          <p v-if="storyError" class="bs-error" role="alert">{{ storyError }}</p>
+          <div class="bs-modal__actions">
+            <button type="button" class="bs-btn" @click="storyOpen = false">Annuler</button>
+            <button type="submit" class="bs-btn bs-btn--primary" :disabled="storySaving || !storyMonthKey">
+              {{ storySaving ? 'Génération…' : 'Générer' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
+
+    <Teleport to="body">
+      <div
+        v-if="storyViewer"
+        class="bs-modal"
+        :style="{ left: `${modalInset}px` }"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Story"
+      >
+        <div class="bs-modal__overlay" @click="storyViewer = null" />
+        <div class="bs-modal__card bs-modal__card--viewer">
+          <img :src="storyViewer.imageUrls[storySlide] || storyViewer.imageUrl" :alt="storyMonthLabel(storyViewer.year, storyViewer.month)" />
+          <div v-if="storyViewer.imageUrls.length > 1" class="bs-modal__actions">
+            <button type="button" class="bs-btn" :disabled="storySlide === 0" @click="storySlide -= 1">Précédente</button>
+            <button
+              type="button"
+              class="bs-btn"
+              :disabled="storySlide >= storyViewer.imageUrls.length - 1"
+              @click="storySlide += 1"
+            >
+              Suivante
+            </button>
+          </div>
+          <button type="button" class="bs-btn" @click="storyViewer = null">Fermer</button>
+        </div>
+      </div>
+    </Teleport>
+
+    <Teleport to="body">
+      <div
+        v-if="storyEditor"
+        class="bs-modal"
+        :style="{ left: `${modalInset}px` }"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Modifier la story"
+      >
+        <div class="bs-modal__overlay" @click="storyEditor = null" />
+        <form class="bs-modal__card" @submit.prevent="submitStoryEditor">
+          <h2>Modifier la story</h2>
+          <ul class="bs-story-books">
+            <li v-for="book in storyEditor.books" :key="book.bookId || book.title">
+              <span>{{ book.title }}</span>
+              <label>
+                <input v-model="book.audiobook" type="checkbox" />
+                Audiobook
+              </label>
+            </li>
+          </ul>
+          <p v-if="storyError" class="bs-error" role="alert">{{ storyError }}</p>
+          <div class="bs-modal__actions">
+            <button type="button" class="bs-btn" @click="storyEditor = null">Annuler</button>
+            <button type="submit" class="bs-btn bs-btn--primary" :disabled="storySaving">
+              {{ storySaving ? 'Enregistrement…' : 'Enregistrer' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
+
     <AppConfirmDialog
       :open="Boolean(pendingDelete)"
       title="Supprimer la revue"
@@ -543,6 +861,15 @@ onMounted(async () => {
       danger
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
+    />
+    <AppConfirmDialog
+      :open="Boolean(pendingDeleteStory)"
+      title="Supprimer la story"
+      message="Cette story sera supprimée de la galerie."
+      confirm-label="Supprimer"
+      danger
+      @confirm="confirmDeleteStory"
+      @cancel="pendingDeleteStory = null"
     />
   </div>
 </template>
@@ -746,6 +1073,62 @@ onMounted(async () => {
   gap: 0.35rem;
   margin-top: 0.8rem;
 }
+.bs-story-books {
+  list-style: none;
+  margin: 0.7rem 0;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+.bs-story-books li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+}
+.bs-story-calendar {
+  margin: 0.4rem 0 0.7rem;
+}
+.bs-story-calendar__nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+.bs-story-calendar__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+.bs-story-calendar__month {
+  display: grid;
+  gap: 0.1rem;
+  justify-items: center;
+  border: 1px solid rgba(173, 129, 190, 0.35);
+  border-radius: 12px;
+  background: #fff;
+  color: #5a3480;
+  padding: 0.45rem 0.3rem;
+  font: inherit;
+  cursor: pointer;
+}
+.bs-story-calendar__month small {
+  color: #6c757d;
+  font-size: 0.72rem;
+}
+.bs-story-calendar__month.is-selected {
+  background: #ad81be;
+  border-color: #ad81be;
+  color: #fff;
+}
+.bs-story-calendar__month.is-selected small {
+  color: #fff;
+}
+.bs-story-calendar__month.is-disabled {
+  opacity: 0.38;
+  cursor: default;
+}
 @media (prefers-color-scheme: dark) {
   .bs-header h1 {
     color: #f0e8f8;
@@ -763,8 +1146,14 @@ onMounted(async () => {
   }
   .bs-btn,
   .bs-tile,
-  .bs-modal__card {
+  .bs-modal__card,
+  .bs-story-calendar__month {
     background: #241c30;
+    color: #f0e8f8;
+  }
+  .bs-story-calendar__month.is-selected {
+    background: #ad81be;
+    color: #fff;
   }
   .bs-modal__card input {
     background: #1a1724;

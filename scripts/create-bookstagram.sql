@@ -11,6 +11,9 @@ SET public = EXCLUDED.public;
 CREATE TABLE IF NOT EXISTS public.bookstagram_templates (
   user_id uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
   background_storage_path text,
+  story_background_storage_path text,
+  story_title_prefix text NOT NULL DEFAULT 'What I devoured in',
+  story_title_suffix text NOT NULL DEFAULT '🐉',
   updated_at timestamptz NOT NULL DEFAULT timezone('utc', now()),
   CONSTRAINT bookstagram_templates_background_path CHECK (
     background_storage_path IS NULL
@@ -149,5 +152,7 @@ CREATE POLICY "bookstagram_storage_delete_own"
     bucket_id = 'bookstagram'
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- Les stories mensuelles sont dans scripts/migrate-bookstagram-stories.sql
 
 COMMIT;

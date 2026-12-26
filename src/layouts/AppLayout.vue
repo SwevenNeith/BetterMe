@@ -203,10 +203,22 @@ onMounted(() => {
       if (!showVisibilityOnboarding.value) {
         void maybeShowMorningSnoozePrompt()
         void maybeShowBatteryPlanReview()
+        void import('../services/creation/bookstagramStories.js')
+          .then(({ maybeGenerateMonthlyStory }) => maybeGenerateMonthlyStory(supabase, user.id))
+          .catch((storyErr) => {
+            console.error('maybeGenerateMonthlyStory:', storyErr)
+          })
       }
 
       planReviewTimerId = window.setInterval(() => {
         void maybeShowBatteryPlanReview()
+        if (userId.value) {
+          void import('../services/creation/bookstagramStories.js')
+            .then(({ maybeGenerateMonthlyStory }) => maybeGenerateMonthlyStory(supabase, userId.value))
+            .catch((storyErr) => {
+              console.error('maybeGenerateMonthlyStory:', storyErr)
+            })
+        }
       }, 60_000)
 
       // Diffère le sync notifications pour ne pas saturer le réseau au premier affichage.
